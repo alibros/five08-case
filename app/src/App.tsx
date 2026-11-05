@@ -9,6 +9,7 @@ import { Logo, UiIcon } from './ui/uiIcons';
 import { Collapse, Pop } from './ui/motion';
 import { SPRING, useDismiss } from './ui/spring';
 import { PrintPartsView, RailPartsNote, SheetsView } from './ui/OutputView';
+import { EngraveView } from './ui/EngraveView';
 import { ProfileView } from './ui/ProfileView';
 import { useDesign } from './useDesign';
 import { useHistory } from './useHistory';
@@ -42,14 +43,23 @@ function loadConfig(): CaseConfig {
   return DEFAULT_CONFIG;
 }
 
-type Tab = '3d' | 'profile' | 'output' | 'guide';
-const TABS: Tab[] = ['3d', 'profile', 'output', 'guide'];
-const TAB_LABELS: Record<Tab, string> = { '3d': '3D view', profile: 'Side profile', output: 'Cut sheets', guide: 'Build guide' };
+type Tab = '3d' | 'profile' | 'output' | 'engrave' | 'guide';
+const ALL_TABS: Tab[] = ['3d', 'profile', 'output', 'engrave', 'guide'];
+const TAB_LABELS: Record<Tab, string> = { '3d': '3D view', profile: 'Side profile', output: 'Cut sheets', engrave: 'Engrave', guide: 'Build guide' };
+/** Engraving is laser-only for now. */
+const tabsFor = (cfg: CaseConfig) => ALL_TABS.filter((t) => t !== 'engrave' || cfg.build === 'laser');
+
+/** Share links leave photos out: they would make the link enormous. */
+function shareable(cfg: CaseConfig): { cfg: CaseConfig; dropped: number } {
+  const keep = Object.fromEntries(Object.entries(cfg.engrave.assets).filter(([, a]) => a.type !== 'raster'));
+  const dropped = Object.keys(cfg.engrave.assets).length - Object.keys(keep).length;
+  return { cfg: dropped ? { ...cfg, engrave: { ...cfg.engrave, assets: keep } } : cfg, dropped };
+}
 
 export default function App() {
   const hist = useHistory(loadConfig);
   const cfg = hist.value;
-  const [tab, setTab] = useState<Tab>('3d');
+  const [chosenTab, setTab] = useState<Tab>('3d');
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [showNotes, setShowNotes] = useState(false);
@@ -62,6 +72,9 @@ export default function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const { design, error, busy } = useDesign(cfg);
   const theme = useTheme();
+  const tabs = tabsFor(cfg);
+  // Leaving laser cutting closes the Engrave tab.
+  const tab = tabs.includes(chosenTab) ? chosenTab : '3d';
 
   useEffect(() => {
     try {
@@ -71,17 +84,19 @@ export default function App() {
     }
   }, [cfg]);
 
-  // Number keys 1–4 switch tabs when you're not typing in a field.
+  // Number keys switch tabs when you're not typing in a field.
+  const tabKeys = tabs.join(',');
   useEffect(() => {
+    const list = tabKeys.split(',') as Tab[];
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || (el && ['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) && (el as HTMLInputElement).type !== 'range')) return;
       const i = Number(e.key) - 1;
-      if (i >= 0 && i < TABS.length) setTab(TABS[i]);
+      if (i >= 0 && i < list.length) setTab(list[i]);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [tabKeys]);
 
   useEffect(() => {
     if (!toast) return;
@@ -105,10 +120,11 @@ export default function App() {
   };
 
   const onShare = async () => {
-    const url = `${location.origin}${location.pathname}#c=${toBase64Url(JSON.stringify(cfg))}`;
+    const share = shareable(cfg);
+    const url = `${location.origin}${location.pathname}#c=${toBase64Url(JSON.stringify(share.cfg))}`;
     try {
       await navigator.clipboard.writeText(url);
-      setToast('Link copied');
+      setToast(share.dropped ? `Link copied (without ${share.dropped} photo${share.dropped > 1 ? 's' : ''}: save the design to keep them)` : 'Link copied');
     } catch {
       window.prompt('Copy this link', url);
     }
@@ -172,7 +188,7 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <Tabs tab={tab} setTab={setTab} label={(t) => (t === 'output' ? (cfg.build === 'laser' ? 'Cut sheets' : 'Print parts') : TAB_LABELS[t])} />
+        <Tabs tabs={tabs} tab={tab} setTab={setTab} label={(t) => (t === 'output' ? (cfg.build === 'laser' ? 'Cut sheets' : 'Print parts') : TAB_LABELS[t])} />
         <div className="stage" key={tab}>
           {busy && design && <div className="busy-bar" aria-hidden />}
           {!design && !error && <div className="placeholder">Loading geometry engine…</div>}
@@ -192,6 +208,7 @@ export default function App() {
                   <RailPartsNote cfg={cfg} design={design} />
                 </>
               ) : <PrintPartsView cfg={cfg} design={design} />)}
+              {tab === 'engrave' && <EngraveView cfg={cfg} set={hist.set} design={design} onToast={setToast} />}
               {tab === 'guide' && <GuideView cfg={cfg} design={design} />}
             </>
           )}
@@ -250,11 +267,11 @@ function FileMenu({ onSave, onOpen, onShare, onReset }: { onSave: () => void; on
 }
 
 /** Tab bar with an underline that slides to the selected tab. */
-function Tabs({ tab, setTab, label }: { tab: Tab; setTab: (t: Tab) => void; label: (t: Tab) => string }) {
+function Tabs({ tabs, tab, setTab, label }: { tabs: Tab[]; tab: Tab; setTab: (t: Tab) => void; label: (t: Tab) => string }) {
   const refs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const [bar, api] = useSpring(() => ({ x: 0, width: 0, config: SPRING }));
   const placed = useRef(false);
-  const text = TABS.map(label).join('|');
+  const text = tabs.map(label).join('|');
   useLayoutEffect(() => {
     const place = () => {
       const el = refs.current[tab];
@@ -268,7 +285,7 @@ function Tabs({ tab, setTab, label }: { tab: Tab; setTab: (t: Tab) => void; labe
   }, [tab, text, api]);
   return (
     <nav className="tabs" role="tablist">
-      {TABS.map((t, i) => (
+      {tabs.map((t, i) => (
         <button key={t} ref={(el) => { refs.current[t] = el; }} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''}
           onClick={() => setTab(t)} title={`Press ${i + 1}`}>
           <kbd aria-hidden>{i + 1}</kbd>{label(t)}

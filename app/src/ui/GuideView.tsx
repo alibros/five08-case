@@ -10,7 +10,7 @@ export function GuideView({ cfg, design }: { cfg: CaseConfig; design: Design }) 
         <h2>Shopping list</h2>
         <p className="estimate">
           {design.sheets.length > 0
-            ? `${design.sheets.length} sheet${design.sheets.length === 1 ? '' : 's'} · ${((design.estimates.cutLength ?? 0) / 1000).toFixed(1)} m of cutting`
+            ? `${design.sheets.filter((sh) => !sh.flip).length} sheet${design.sheets.filter((sh) => !sh.flip).length === 1 ? '' : 's'} · ${((design.estimates.cutLength ?? 0) / 1000).toFixed(1)} m of cutting`
             : `About ${Math.round(design.estimates.filamentGrams ?? 0)} g of filament`}
         </p>
         <table className="parts">

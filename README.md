@@ -35,6 +35,12 @@ Warnings appear under the view with a fix button that makes the change for you: 
   - Handles, either a hand-hold (a rounded slot cut through each side panel to lift the case by) or two holes in each side panel for a bought cabinet or case handle, screwed on with M4 screws. Either goes as high on the panel as it can, clear of the rails, joints, and (for a hand-hold, which your fingers have to reach through) the modules and power; when it doesn't fit, a warning offers a smaller one or the other kind.
   - A lid is switched off for now. Its geometry is still in the code (`profile.ts`, `build.ts`), and designs saved with one open without it.
   - Corner radius, side lip and side margin.
+- **Engraving (laser):** the Engrave tab puts text and images on any panel, on its outside or inside face. Pick a panel and a face, then drag items to move them, pull a corner to resize and the dot to turn them, on the panel drawn to scale with the places a cut-through can't go hatched.
+  - Text in thirteen open-licence fonts: nine outline fonts (Inter, Roboto Slab, Playfair Display, JetBrains Mono, Bebas Neue, Stardos Stencil, Orbitron, Dancing Script) and four single-line engraving fonts (Hershey and EMS), several lines, alignment and spacing. Text is turned into outlines in the app, so it comes out the same in any laser program.
+  - Images: SVG art stays vector; a photo (PNG, JPG) is kept as a small greyscale picture for filled engraving, or traced into outlines at a threshold you set so it can be scored or cut.
+  - Each item is filled (burnt in), scored (a thin line) or cut through. Cut-throughs are checked: too close to an edge, joint, slot or screw hole, middles that would fall out (the fix is the stencil font), and strokes too fine to cut, each with a fix.
+  - A panel engraved on one face goes on the sheet with that face up (mirrored when that is its inside). Engraved on both faces, it also gets a flip sheet: a jig of the parts' mirrored outlines to cut from scrap, with the undersides' engraving over it. Left and right side panels with different designs become separate parts; a split panel shares its design between its pieces.
+  - SVG sheets use colours laser programs map to operations (greyscale photos, blue fill, green score, red cut, in that order); DXF has ENGRAVE, SCORE, CUT and JIG layers (photos are SVG only). The 3D view shows the engraving on the panels (a Show-menu switch hides it), and share links leave photos out. Printed cases keep the designs but don't engrave them yet.
 - **Laser output:**
   - Side panels meet the walls in one of three ways: through tabs pulled tight with M3 T-bolts, through tabs glued in, or flush finger joints (a classic box look; side margin and corner radius are dropped).
   - Wall corners can be butt joints held by the sides, interlocking finger joints (square corners), or living hinges: front, floor and back become one wrap panel with slit patterns that bends round rounded side panels (plywood only; bend radius is adjustable).
@@ -51,7 +57,7 @@ Warnings appear under the view with a fix button that makes the change for you: 
   - Undo/redo (⌘Z / ⇧⌘Z), save and open `.case.json` files, and share links that carry the whole design.
   - An exploded 3D view and front, side, top and 3/4 camera presets; hover any part to see its name.
   - A realistic room (Show menu): the case on a charcoal-and-oak desk in a home electronic-music studio. On the desk: an audio interface, headphones on a stand, a mug, a notebook and patch cables, for scale. Behind it, a pair of 3-way midfield monitors on steel stands; beside it, a rack of outboard gear with a drum machine on top and a vocal mic on a boom stand. Two synths on a two-tier X-stand stand against the wall past the window, with a tall shelf of gear (a drum machine, a semi-modular synth, records and books) across from them, and another semi-modular sits on the record shelf. Round it: a treated wall (wood slats under a warm LED cove, a pegboard of patch cables, an absorber, a neon, corner bass traps), a sofa under a skyline diffuser, a lounge chair, plants, a vintage rug on a parquet floor, a shelf of records, a sideboard with a turntable, a record crate and framed records, a door and a window whose daylight casts soft shadows. The room is laid out round how far the camera can back off, so you can orbit right round the case at any zoom without meeting a wall. It loads only when switched on (about 15 MB). The sofa, lounge chair, plants and sideboard models and the parquet and wool textures are from [Poly Haven](https://polyhaven.com) (CC0); everything else is built in code at real size.
-  - Light and dark themes (follows the system, or pick one with the ◐ button), and keys 1–4 to switch tabs.
+  - Light and dark themes (follows the system, or pick one with the ◐ button), and number keys to switch tabs.
   - A build guide tab with a shopping list (bolts, nuts, inserts, rails in stock lengths, screws with lengths, pins) and assembly steps; both also go into the exported README.
   - Fit tests to make first: a laser coupon whose snuggest slot tells you the real sheet thickness and whose snug plug tells you the kerf, and printed rail and tongue-and-groove offcuts.
   - Estimates: sheet use, metres of cutting, or grams of filament.
@@ -69,6 +75,8 @@ Warnings appear under the view with a fix button that makes the change for you: 
 | `app/src/model/specs.ts` | Constants used by the geometry (formats, rails, machines, materials, printers) |
 | `app/src/model/config.ts` | Design parameters, defaults, case shapes and example layouts |
 | `app/src/geometry/supports.ts` | Ribs between the side panels of wide cases |
+| `app/src/geometry/engrave/` | Engraving: fonts and text layout, SVG paths, placing items on panel faces, cut-through checks |
+| `docs/superpowers/specs/` | Design notes for larger features |
 | `app/src/geometry/profile.ts` | Side-profile maths: rows, envelope, walls, lid |
 | `app/src/geometry/build.ts` | Turns a profile into flat parts, printable solids, preview meshes and the shopping list (Manifold WASM) |
 | `app/src/geometry/panels.ts`, `flatten.ts`, `print.ts` | Joint and hinge layouts; splitting flat parts to fit the sheet; 3D-print bodies, seams and rails |
@@ -76,7 +84,7 @@ Warnings appear under the view with a fix button that makes the change for you: 
 | `app/src/geometry/worker.ts` | Runs builds in a Web Worker so the editor stays responsive |
 | `app/src/model/guide.ts` | Assembly steps for the current design |
 | `app/src/export/` | Sheet packing, build-plate packing, SVG/DXF/STL writers, zip export |
-| `app/src/ui/` | Controls, 3D viewer, side profile, sheet and part views |
+| `app/src/ui/` | Controls, 3D viewer, side profile, sheet and part views, the Engrave tab and image import |
 
 ## Check before cutting
 

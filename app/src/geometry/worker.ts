@@ -2,16 +2,21 @@
 import type { CaseConfig } from '../model/config';
 import { buildDesign, type Design } from './build';
 import { loadManifold } from './loadManifold';
+import { ensureFonts } from './engrave/fonts';
+import { loadFontsInBrowser } from './engrave/fontsBrowser';
 
 export type BuildRequest = { id: number; cfg: CaseConfig };
 export type BuildResponse = { id: number; design: Design; ms: number } | { id: number; error: string };
 
 const ready = loadManifold();
+loadFontsInBrowser();
 
 self.onmessage = async (e: MessageEvent<BuildRequest>) => {
   const { id, cfg } = e.data;
   await ready;
   try {
+    // Fonts the engraving uses, loaded once each.
+    await ensureFonts(cfg.engrave.items.flatMap((i) => (i.kind === 'text' ? [i.font] : [])));
     const t0 = performance.now();
     const design = buildDesign(cfg);
     const ms = performance.now() - t0;

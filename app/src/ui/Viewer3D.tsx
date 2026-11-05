@@ -15,8 +15,8 @@ import type { CaseConfig } from '../model/config';
 import { colourKind, readSwatch } from '../model/colours';
 import { roomReach } from './studioLayout';
 
-type Layer = 'module' | 'ghost' | 'rail' | 'psu' | 'lid';
-const LAYER_LABELS: Record<Layer, string> = { module: 'Modules', ghost: 'Module space', rail: 'Rails', psu: 'Power', lid: 'Lid' };
+type Layer = 'module' | 'ghost' | 'rail' | 'psu' | 'lid' | 'engrave';
+const LAYER_LABELS: Record<Layer, string> = { module: 'Modules', ghost: 'Module space', rail: 'Rails', psu: 'Power', lid: 'Lid', engrave: 'Engraving' };
 const THEME_VARS = ['--grid-cell', '--grid-section', '--accent', '--shadow-ink'] as const;
 type View = 'iso' | 'front' | 'side' | 'top';
 const VIEW_LABELS: Record<View, string> = { iso: '3/4', front: 'Front', side: 'Side', top: 'Top' };
@@ -167,6 +167,86 @@ const Part = memo(function Part({ item, look, lit, plain, explode, onHover, onFo
   );
 });
 
+/**
+ * An engraved photo: a quad just off the panel face, coloured like the burn, with the photo's
+ * darkness (or lightness, inverted) as its opacity and the panel's outline as its edge.
+ */
+function EngravedPhoto({ item, explode }: { item: PreviewItem; explode: SpringValue<number> }) {
+  const im = item.image!;
+  const invalidate = useThree((s) => s.invalidate);
+  const [texture, setTexture] = useState<THREE.Texture | null>(null);
+  const geometry = useMemo(() => {
+    const [o, u, v] = im.corners;
+    const pts = [o, [o[0] + u[0], o[1] + u[1], o[2]], [o[0] + u[0] + v[0], o[1] + u[1] + v[1], o[2]], [o[0] + v[0], o[1] + v[1], o[2]]];
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts.flat()), 3));
+    // Unit square (u right, v down); textures read v up.
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), 2));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    g.computeVertexNormals();
+    return g;
+  }, [im]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => {
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      const w = Math.min(img.naturalWidth, 1024), h = Math.round((w * img.naturalHeight) / img.naturalWidth);
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d')!;
+      // Only inside the panel: its outline mapped into the image's unit square.
+      const [o, u, v] = im.corners;
+      const det = u[0] * v[1] - u[1] * v[0];
+      const toUnit = ([x, y]: [number, number]) => {
+        const dx = x - o[0], dy = y - o[1];
+        return [((dx * v[1] - dy * v[0]) / det) * w, ((u[0] * dy - u[1] * dx) / det) * h];
+      };
+      ctx.beginPath();
+      for (const c of im.clip) c.forEach((p, i) => { const [x, y] = toUnit(p); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+      ctx.clip('evenodd');
+      ctx.drawImage(img, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h);
+      const px = data.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const lum = (px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114) / 255;
+        const a = px[i + 3] / 255;
+        px[i] = px[i + 1] = px[i + 2] = 255;
+        px[i + 3] = Math.round(255 * a * (im.invert ? lum : 1 - lum));
+      }
+      ctx.putImageData(data, 0, 0);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      setTexture(tex);
+      invalidate();
+    };
+    img.src = im.href;
+    return () => {
+      cancelled = true;
+    };
+  }, [im, invalidate]);
+  useEffect(() => () => texture?.dispose(), [texture]);
+  const matrix = useMemo(() => new THREE.Matrix4().fromArray(item.matrix), [item]);
+  const group = useRef<THREE.Group>(null);
+  const last = useRef(NaN);
+  useFrame(() => {
+    const e = explode.get();
+    if (e === last.current || !group.current) return;
+    last.current = e;
+    group.current.position.set(...explodeOffset(item.explode, e));
+  });
+  if (!texture) return null;
+  return (
+    <group ref={group}>
+      <mesh geometry={geometry} matrix={matrix} matrixAutoUpdate={false} raycast={noRaycast}>
+        <meshStandardMaterial map={texture} color={item.color} transparent depthWrite={false} roughness={0.9} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-2} />
+      </mesh>
+    </group>
+  );
+}
+
 export interface ViewerApi {
   /** Frames the whole case (or one object), optionally turning to a preset view first. */
   fit(view: View | null, smooth: boolean, target?: THREE.Object3D): void;
@@ -292,10 +372,10 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
       )}
       <group rotation={[0, Math.PI / 2, 0]}>
         <group position={offset} ref={caseGroup}>
-          {visible.map((item) => (
+          {visible.map((item) => (item.image ? <EngravedPhoto key={item.id} item={item} explode={explode} /> : (
             <Part key={item.id} item={item} look={item.paint ? looks.get(item.paint) ?? null : null} lit={hovered === item.name}
               plain={room} explode={explode} onHover={onHover} onFocus={focus} onPaint={onPaint} />
-          ))}
+          )))}
         </group>
       </group>
       {!room && <ContactShadows position={[0, -0.3, 0]} scale={size * 3} resolution={1024} far={size * 0.5} blur={2.6} opacity={0.55} color={theme['--shadow-ink']} />}
@@ -331,7 +411,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
   }
   const hasPieces = design.preview.some((p) => p.paint?.includes(':body-'));
   const brushSwatch = brush ? readSwatch(colourKind(cfg), brush) : null;
-  const [layers, setLayers] = useState<Record<Layer, boolean>>({ module: true, ghost: true, rail: true, psu: true, lid: true });
+  const [layers, setLayers] = useState<Record<Layer, boolean>>({ module: true, ghost: true, rail: true, psu: true, lid: true, engrave: true });
   const [hovered, setHovered] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<View | null>('iso');
   const [exploded, setExploded] = useState(false);
@@ -424,6 +504,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
     if (p.group === 'rail') return layers.rail;
     if (p.group === 'psu') return layers.psu;
     if (p.group === 'lid') return layers.lid;
+    if (p.group === 'engrave') return layers.engrave;
     return true;
   });
   // Only offer layers this design has (no "Lid" switch without a lid).

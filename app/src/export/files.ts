@@ -70,11 +70,19 @@ export async function exportZip(cfg: CaseConfig, design: Design): Promise<Blob> 
   zip.file('case-config.json', JSON.stringify(cfg, null, 2));
   if (cfg.build === 'laser') {
     const sheets = design.sheets;
-    const parts = sheets.map((sh) => `  sheet-${sh.index}: ${sh.placements.map((p) => p.part.name).join(', ')}${sh.oversize ? ' (TOO BIG FOR THE BED)' : ''}`);
-    const engrave = cfg.laser.labels ? ' Part names are blue text (SVG) / layer ENGRAVE (DXF): engrave or skip them.' : '';
-    zip.file('laser/SHEETS.txt', `Material: ${cfg.laser.thickness} mm. Kerf already compensated (${cfg.laser.kerf} mm). Cut lines are red hairlines / layer CUT.${engrave}\n\n${parts.join('\n')}\n`);
+    const fileName = (sh: (typeof sheets)[number]) => `${sh.flip ? 'flip' : 'sheet'}-${sh.index}${sh.oversize ? '-oversize' : ''}`;
+    const parts = sheets.map((sh) => `  ${fileName(sh)}: ${sh.placements.map((p) => p.part.name).join(', ')}${sh.oversize ? ' (TOO BIG FOR THE BED)' : ''}${sh.flip ? ' (flip sheet: jig + undersides)' : ''}`);
+    const key = [
+      'Colours (SVG) / layers (DXF), run in this order:',
+      '  photos: greyscale images (SVG only), engrave as a raster image',
+      '  blue fill / ENGRAVE: fill engrave' + (cfg.laser.labels ? ' (part names are blue text: engrave or skip them)' : ''),
+      '  green lines / SCORE: score (a light vector pass)',
+      '  red lines / CUT: cut through, holes before outlines',
+      '  red lines / JIG on flip sheets: cut from scrap card or MDF as a jig; drop the parts in face down, then engrave',
+    ].join('\n');
+    zip.file('laser/SHEETS.txt', `Material: ${cfg.laser.thickness} mm. Kerf already compensated (${cfg.laser.kerf} mm).\n${key}\n\n${parts.join('\n')}\n`);
     for (const sh of sheets) {
-      const name = `sheet-${sh.index}${sh.oversize ? '-oversize' : ''}`;
+      const name = fileName(sh);
       zip.file(`laser/svg/${name}.svg`, sheetToSvg(sh));
       zip.file(`laser/dxf/${name}.dxf`, sheetToDxf(sh));
     }

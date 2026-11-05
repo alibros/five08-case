@@ -1,5 +1,6 @@
 import type { CutoutType, MaterialLook, PrintedRailStyle, RailTypeId, RowFormatId } from './specs';
 import { LASER_MACHINES } from './specs';
+import type { V2 } from '../geometry/vec';
 
 export interface RowConfig {
   id: string;
@@ -111,6 +112,8 @@ export interface CaseConfig {
   colour: { wood: string; acrylic: string; print: string; panels: Record<string, string> };
   /** A rack imported from ModularGrid: its modules are checked for depth and drawn in the 3D view. */
   rack: { name: string; url: string; modules: RackModule[] } | null;
+  /** Text and images engraved, scored or cut through on the panels (laser builds). */
+  engrave: { items: EngraveItem[]; assets: Record<string, EngraveAsset> };
   /** Ventilation slots in the back wall. */
   vents: boolean;
   handles: { style: HandleStyle; placement: HandlePlacement; width: number; height: number; boltSpacing: number };
@@ -165,6 +168,62 @@ export interface CaseConfig {
   };
 }
 
+/** Which face of a panel an engraving goes on. */
+export type EngraveFace = 'outside' | 'inside';
+/** Filled (burnt into the surface), scored (a thin traced line), or cut right through. */
+export type EngraveMode = 'fill' | 'score' | 'cut';
+
+interface EngraveItemBase {
+  id: string;
+  /** The panel, by its colour-paint key (`case:side-left`, `case:Back wall`, …). */
+  panel: string;
+  face: EngraveFace;
+  mode: EngraveMode;
+  /** Millimetres from the panel's centre, as seen looking at this face (x right, y up). */
+  x: number;
+  y: number;
+  /** Degrees, counter-clockwise as seen looking at the face. */
+  rotation: number;
+}
+
+export interface EngraveText extends EngraveItemBase {
+  kind: 'text';
+  text: string;
+  font: string;
+  /** Capital-letter height, mm. */
+  size: number;
+  align: 'left' | 'center' | 'right';
+  /** Extra space between letters, as a fraction of the size. */
+  letterSpacing: number;
+  /** Line pitch, as a multiple of the size. */
+  lineHeight: number;
+}
+
+export interface EngraveImage extends EngraveItemBase {
+  kind: 'image';
+  asset: string;
+  /** Width on the panel, mm (the height follows the image). */
+  width: number;
+  /** Photos: engrave the light parts instead of the dark ones. */
+  invert: boolean;
+  /** Set when this is an outline traced from a photo: the photo and the threshold, to trace again. */
+  trace?: { from: string; threshold: number };
+}
+
+export type EngraveItem = EngraveText | EngraveImage;
+
+/**
+ * An image used by engravings. Vector art is stored as outlines (y up, centred on its middle,
+ * in its own units; `w` × `h` is its size): filled shapes and open lines. Photos are a greyscale
+ * data URL, `w` × `h` pixels.
+ */
+export type EngraveAsset =
+  | { type: 'vector'; name: string; w: number; h: number; fill: V2[][]; lines: V2[][] }
+  | { type: 'raster'; name: string; w: number; h: number; data: string };
+
+let engraveCounter = 0;
+export const newEngraveId = (prefix = 'eng') => `${prefix}-${++engraveCounter}-${Math.random().toString(36).slice(2, 6)}`;
+
 let rowCounter = 0;
 let cutoutCounter = 0;
 export const newCutoutId = () => `cut-${++cutoutCounter}-${Math.random().toString(36).slice(2, 6)}`;
@@ -196,6 +255,7 @@ export const DEFAULT_CONFIG: CaseConfig = {
   cutouts: [{ id: 'cut-dc', type: 'dc', place: 'back', x: 30, w: 8, h: 8 }],
   colour: { wood: 'natural', acrylic: 'black', print: 'grey', panels: {} },
   rack: null,
+  engrave: { items: [], assets: {} },
   vents: false,
   handles: { style: 'none', placement: 'case', width: 90, height: 28, boltSpacing: 96 },
   lid: { enabled: false, clearance: 55, show: 'closed' },
@@ -361,6 +421,8 @@ export function mergeConfig(raw: unknown): CaseConfig {
   delete (cfg.laser as { acrylic?: unknown }).acrylic;
   cfg.colour = { ...cfg.colour, panels: { ...cfg.colour.panels } };
   // A machine no longer listed (the small engravers were taken out) keeps its sheet size as a custom one.
+  if (!Array.isArray(cfg.engrave?.items)) cfg.engrave = { items: [], assets: {} };
+  cfg.engrave = { items: cfg.engrave.items, assets: cfg.engrave.assets && typeof cfg.engrave.assets === 'object' ? cfg.engrave.assets : {} };
   if (!LASER_MACHINES.some((m) => m.id === cfg.laser.machine)) cfg.laser = { ...cfg.laser, machine: 'custom' };
   if (!Array.isArray(cfg.cutouts)) cfg.cutouts = DEFAULT_CONFIG.cutouts;
   cfg.cutouts = cfg.cutouts.map((c) => ({ ...c, id: c.id ?? newCutoutId() }));

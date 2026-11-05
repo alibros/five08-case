@@ -5,6 +5,7 @@ import type { Fix } from '../model/config';
 import type { MeshData } from './manifold';
 import type { ExplodeMove } from './explode';
 import type { CaseProfile, StripItem, WallPiece } from './profile';
+import type { CompiledPanel, FaceArtFlat, LocalShapes } from './engrave/place';
 import type { V2 } from './vec';
 
 export type PartGroup = 'case' | 'lid' | 'rail' | 'test';
@@ -34,6 +35,29 @@ export interface FlatPart {
   texts: { at: V2; size: number; text: string }[];
   /** Panel name of each copy, for its colour (left and right side panels can differ). */
   paints: string[];
+  /** Engraving on each copy (left and right side panels can differ), when there is any. */
+  engrave?: (PartEngrave | null)[];
+}
+
+/** How a part copy is engraved: which side goes up on the sheet, and what goes on each face. */
+export interface PartEngrave {
+  /** Lay it mirrored (its other face up), so the face carrying the engraving is on top. */
+  mirror: boolean;
+  /** Engraving on the face that is up (flat coordinates, before mirroring). */
+  top: FaceArtFlat | null;
+  /** Engraving on the face underneath: a flip sheet does it after the part is cut. */
+  flip: FaceArtFlat | null;
+}
+
+/** A panel people can engrave, for the Engrave tab: drawn as seen from outside, mm from its centre. */
+export interface EngravePanelInfo {
+  key: string;
+  name: string;
+  /** The panel's outline with its holes. */
+  outline: V2[][];
+  /** Where a cut-through may go. */
+  cutZone: V2[][];
+  thickness: number;
 }
 
 export interface SolidPart {
@@ -68,7 +92,7 @@ export interface PreviewItem {
   explode: ExplodeMove[];
   color: string;
   opacity: number;
-  group: 'case' | 'lid' | 'rail' | 'module' | 'psu';
+  group: 'case' | 'lid' | 'rail' | 'module' | 'psu' | 'engrave';
   /** Draw edges (for panels). */
   edges: boolean;
   /** How bought parts are finished (otherwise read from the colour). */
@@ -77,6 +101,8 @@ export interface PreviewItem {
   paint?: string;
   /** Flat sheet parts: thickness, along the mesh's local z (its cut edges are the faces across it). */
   sheet?: number;
+  /** An engraved photo: drawn on the quad from `corners[0]` along `corners[1]` (u) and `corners[2]` (v), in the mesh's local space; `clip` is the panel outline there. */
+  image?: { href: string; invert: boolean; corners: [number, number, number][]; clip: V2[][]; z: number };
 }
 
 export interface BomLine {
@@ -111,6 +137,8 @@ export interface Design {
   estimates: Estimates;
   /** Hardware and consumables to buy. */
   bom: BomLine[];
+  /** For the Engrave tab: the panels, and each item's shapes (mm, centred, unrotated). */
+  engrave: { panels: EngravePanelInfo[]; shapes: Record<string, LocalShapes> };
   stats: { width: number; depth: number; height: number; internalWidth: number; railLength: number };
 }
 
@@ -138,6 +166,8 @@ export interface ShellParts {
   strips: StripFlat[];
   /** Where the handle (if any) ended up. */
   handle: CrossSection[];
+  /** Engraving laid onto the side panels and walls (laser case only). */
+  engrave: { sides: Partial<Record<'left' | 'right', CompiledPanel>>; walls: Map<WallPiece, CompiledPanel> };
 }
 
 export interface Estimates {
@@ -145,6 +175,9 @@ export interface Estimates {
   cutLength?: number;
   /** Laser: share of each sheet's area used by parts (0–1). */
   sheetUse?: number[];
+  /** Laser: area filled by engraving, mm², and length of score lines, mm. */
+  engraveArea?: number;
+  scoreLength?: number;
   /** Print: filament for every part at its quantity, in grams (PETG) and metres (1.75 mm). */
   filamentGrams?: number;
   filamentMetres?: number;

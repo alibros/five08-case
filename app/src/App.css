@@ -611,3 +611,62 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* Build plates: the bed with a faint grid, parts outlined. */
 .plate-bg { fill: var(--sheet); stroke: var(--line); stroke-width: 1; }
 .plate-part { stroke: rgba(0, 0, 0, 0.45); stroke-width: 0.8; }
+
+/* Engrave tab */
+.engrave { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.engrave-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+.engrave-panel { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); }
+.engrave-panel select { min-width: 200px; }
+.engrave-bar .segmented { min-width: 190px; }
+.engrave-spacer { flex: 1; }
+.engrave-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+.engrave-canvas { position: relative; min-width: 0; display: flex; flex-direction: column; background: var(--panel-2); }
+.engrave-canvas svg { flex: 1; min-height: 0; width: 100%; touch-action: none; user-select: none; }
+.engrave-item { cursor: move; }
+.engrave-guide { stroke: var(--line-strong); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; opacity: 0.5; }
+.engrave-guide.on { stroke: var(--accent); opacity: 1; }
+.engrave-handles { stroke: var(--accent); }
+.engrave-handles .handle { fill: var(--panel); stroke: var(--accent); }
+.engrave-handles .handle.rotate { cursor: grab; }
+.engrave-handles .handle.scale { cursor: nesw-resize; }
+.engrave-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+.engrave-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.engrave-legend .swatch { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+.engrave-legend .swatch.score { border: 1.5px solid; background: none; }
+.engrave-legend .swatch.cut { border: 1.5px dashed #d0402b; background: var(--panel-2); }
+.engrave-legend .swatch.nocut { background: repeating-linear-gradient(45deg, rgba(0,0,0,0.22) 0 1.5px, transparent 1.5px 4px), #e2c79c; }
+.engrave-side { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 16px; scrollbar-width: thin; }
+.engrave-side h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.engrave-side .muted { color: var(--muted); font-size: 13px; margin: 4px 0; }
+.engrave-side .small, .engrave-side small { font-size: 12px; }
+.engrave-list { display: flex; flex-direction: column; gap: 4px; }
+.engrave-row { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--input); color: var(--text); font-size: 13.5px; }
+.engrave-row:hover { border-color: var(--line-strong); }
+.engrave-row.on { border-color: var(--accent); background: var(--accent-soft); }
+.engrave-kind { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 3px; background: var(--panel-2); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--muted); }
+.engrave-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.engrave-row em { font-style: normal; font-size: 11.5px; color: var(--muted); }
+.engrave-settings { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+.field-block { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.field-block textarea { width: 100%; resize: vertical; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--input); color: var(--text); box-sizing: border-box; }
+.font-list { display: grid; grid-template-columns: 1fr; gap: 2px; max-height: 210px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r); padding: 3px; background: var(--input); scrollbar-width: thin; }
+.font-list button { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border: 1px solid transparent; border-radius: 3px; background: none; color: var(--text); text-align: left; font-size: 13px; }
+.font-list button:hover { background: var(--panel-2); }
+.font-list button.on { border-color: var(--accent); background: var(--accent-soft); }
+.font-list small { color: var(--muted); }
+.font-sample { width: 30px; font-size: 19px; line-height: 1.1; text-align: center; color: var(--text); }
+.engrave-xy { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.engrave-xy .field { flex-direction: column; align-items: stretch; gap: 4px; }
+.engrave-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.engrave-actions .btn { font-size: 12.5px; padding: 4px 9px; }
+.btn.danger { color: var(--warn); }
+.toggle-inline { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+@media (max-width: 900px) {
+  .engrave-body { grid-template-columns: 1fr; grid-template-rows: minmax(260px, 1fr) auto; }
+  .engrave-side { border-left: none; border-top: 1px solid var(--line); }
+}
+
+.sheet-engrave { fill: #2b5fd9; opacity: 0.85; }
+.sheet-score { fill: none; stroke: #1f9d4a; stroke-width: 0.45; }
+.sheet.flip { border-style: dashed; }
+.sheet.flip .sheet-part { fill-opacity: 0.25; }

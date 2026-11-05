@@ -9,11 +9,18 @@ export function buildSteps(cfg: CaseConfig, design: Design): string[] {
   const ts = cfg.build === 'laser' ? cfg.laser.thickness : cfg.print.side;
   const steps: string[] = [];
 
+  const cuts = design.sheets.filter((sh) => !sh.flip).length;
+  const flips = design.sheets.length - cuts;
+  const engraved = design.sheets.some((sh) => sh.placements.some((p) => p.art?.fill.length || p.art?.images.length));
+  const scored = design.sheets.some((sh) => sh.placements.some((p) => p.art?.lines.length));
   if (cfg.build === 'laser') {
     steps.push(
       'Cut the fit test first (on the Cut sheets tab). Push the key into each slot: enter the label of the snuggest slot as the thickness. Try each plug in the hole with the same label: enter the snug one as the kerf. Then download the real files.',
-      `Cut the ${design.sheets.length} sheet${design.sheets.length === 1 ? '' : 's'} (red lines cut${cfg.laser.labels ? ', blue text engraves' : ''}).`,
+      `Cut the ${cuts} sheet${cuts === 1 ? '' : 's'} (red lines cut${cfg.laser.labels || engraved ? ', blue engraves' : ''}${scored ? ', green scores' : ''}; engraving runs first, so parts are still held while it does).`,
     );
+    if (flips) {
+      steps.push(`Engrave the undersides: for each of the ${flips} flip sheet${flips > 1 ? 's' : ''}, cut its red jig outlines from scrap card or MDF, leave it in the laser, drop the matching cut parts in face down and run only the engraving.`);
+    }
     if (design.flatParts.some((p) => p.name.includes(' of '))) {
       steps.push('Glue any dovetailed pieces together on a flat surface and let them cure before assembly.');
     }

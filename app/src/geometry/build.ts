@@ -3,7 +3,7 @@
 
 import type { CrossSection, Manifold } from 'manifold-3d';
 import * as THREE from 'three';
-import { nest, type Sheet } from '../export/laser';
+import { flipSheets, nest, type Sheet } from '../export/laser';
 import { applyPatch, type CaseConfig, type Fix } from '../model/config';
 import { baseSwatch, colourKind, RAILS_PAINT, swatchName, swatchOf, type Swatch } from '../model/colours';
 import { BUS_PRESETS, CONNECTORS, HP_MM, LASER_MATERIALS, connectorName, maxSpan, M3, PIN, PSU_PRESETS, RAILS, SHEET_EDGE, TONGUE_MIN_WALL, railEndScrew, stockRailsFit } from '../model/specs';
@@ -15,6 +15,8 @@ import {
 import type { ExplodeMove } from './explode';
 import { orientForPrint, printBody, printedRailSegments, railJoints, SCARF, splitForPrinter } from './print';
 import { planRibs } from './supports';
+import { Engraver, mergeArt, partEngrave } from './engrave/engraver';
+import { artOnPiece, applyAffine, wallAxes, type CompiledPanel, type FaceArtFlat } from './engrave/place';
 import { busParts, psuParts, railParts, railScrewHeads, type HardwarePart } from './hardware';
 import { rackPower } from '../model/modulargrid';
 import { laserTestSheet, printTestParts } from './testPieces';
@@ -22,7 +24,7 @@ import {
   bendLength, bendSection, computeProfile, topAngle, wallSection, type CaseProfile, type ProfileWarning, type RowGeom, type Shell, type WallPiece,
 } from './profile';
 import type {
-  BomLine, Design, Estimates, FlatPart, PartGroup, PreviewItem, ShellParts, SolidPart, StripFlat, Tally, Warning,
+  BomLine, Design, Estimates, FlatPart, PartEngrave, PartGroup, PreviewItem, ShellParts, SolidPart, StripFlat, Tally, Warning,
 } from './types';
 import { add, bounds, frameRect, mul, normalize, polygonGap, sub, type V2 } from './vec';
 
@@ -31,6 +33,13 @@ export type { BomLine, Design, FlatPart, PartGroup, PreviewItem, SolidPart } fro
 /** g/cm³; walls print close to solid, so this slightly overestimates a sparse-infill print. */
 const PETG_DENSITY = 1.27;
 
+/** A thin rectangle along a segment (score lines in the preview). */
+function segmentQuad(a: V2, b: V2, w: number): V2[] {
+  const d = normalize(sub(b, a));
+  const n: V2 = [-d[1] * w / 2, d[0] * w / 2];
+  return [add(a, n), add(b, n), sub(b, n), sub(a, n)];
+}
+
 function laserEstimates(sheets: Sheet[]): Estimates {
   const perimeter = (poly: V2[]) => poly.reduce((a, p, i) => a + Math.hypot(...sub(poly[(i + 1) % poly.length], p)), 0);
   const area = (poly: V2[]) => poly.reduce((a, p, i) => {
@@ -38,7 +47,17 @@ function laserEstimates(sheets: Sheet[]): Estimates {
     return a + (p[0] * q[1] - q[0] * p[1]) / 2;
   }, 0);
   let cutLength = 0;
-  const sheetUse = sheets.map((sh) => {
+  let engraveArea = 0;
+  let scoreLength = 0;
+  const cutSheets = sheets.filter((sh) => !sh.flip);
+  for (const sh of sheets) {
+    for (const p of sh.placements) {
+      if (!p.art) continue;
+      engraveArea += Math.abs(p.art.fill.reduce((a, c) => a + area(c), 0));
+      for (const l of p.art.lines) for (let i = 0; i + 1 < l.length; i++) scoreLength += Math.hypot(...sub(l[i + 1], l[i]));
+    }
+  }
+  const sheetUse = cutSheets.map((sh) => {
     let used = 0;
     for (const p of sh.placements) {
       for (const c of p.contours) {
@@ -49,7 +68,7 @@ function laserEstimates(sheets: Sheet[]): Estimates {
     }
     return Math.abs(used) / (sh.width * sh.height);
   });
-  return { cutLength, sheetUse };
+  return { cutLength, sheetUse, engraveArea, scoreLength };
 }
 
 /** The example modules' parts, each merged into one mesh per row, with how each is finished. */
@@ -408,6 +427,10 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
   const moveCutout = (id: string, change: Partial<CaseConfig['cutouts'][number]>) =>
     ({ cutouts: cfg.cutouts.map((c) => (c.id === id ? { ...c, ...change } : c)) });
   const notes: string[] = [];
+  const engraver = new Engraver(s, cfg, warnings);
+  if (!laser && cfg.engrave.items.length) notes.push('Engraving is laser-only for now: your engraving designs are kept, but a printed case leaves them out.');
+  // Seen from above, which way is the back of the case (for reading text on a floor or top).
+  const backDir: V2 = profile.case.walls.find((w) => w.role === 'back')?.n ?? [1, 0];
   if (cfg.rack) {
     const onRows = cfg.rack.modules.filter((m) => cfg.rows.some((r) => r.id === m.rowId));
     const gone = cfg.rack.modules.length - onRows.length;
@@ -611,6 +634,19 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         wf.name = `${wf.name} ${seen[wf.name]}`;
       }
     }
+    // Engraving on the walls; cut-throughs go through the wall before it is joined or split.
+    const wallEngrave = new Map<WallPiece, CompiledPanel>();
+    if (group === 'case' && laser) {
+      for (const wf of wallFlats) {
+        const w = wf.wall;
+        const c = engraver.panel({
+          key: `case:${wf.name}`, name: wf.name, flat: wf.flat, centre: [W / 2, w.length / 2], ...wallAxes(w.n, w.e, backDir), upOutside: true,
+          cutZone: s.keep(wf.flat.offset(-Math.max(2 * t, WEB), 'Round')),
+        }, t);
+        wallEngrave.set(w, c);
+        if (c.cut) wf.flat = s.keep(wf.flat.subtract(c.cut));
+      }
+    }
 
     // Panels to cut: each run of walls, joined by living hinges where corners bend.
     const strips: StripFlat[] = shell.strips.map((items) => {
@@ -768,13 +804,29 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
     }
     const make = (holes: CrossSection[]) => (holes.length ? s.keep(sideFinal.subtract(union(s, holes))) : sideFinal);
     const pieces = (cs: CrossSection) => (laser ? splitToFit(s, cs, t, cfg.laser.sheetW, cfg.laser.sheetH, { axes: [0, 1] }) : [cs]);
-    const panels: ShellParts['panels'] = extra.left.length || extra.right.length
+    // Engraving on each side panel, seen from outside: the left one's outside faces −z, so its right is −x.
+    const sideEngrave: ShellParts['engrave']['sides'] = {};
+    if (group === 'case' && laser) {
+      const sb = bounds(edges.flat());
+      const centre: V2 = [(sb.minX + sb.maxX) / 2, (sb.minY + sb.maxY) / 2];
+      for (const which of ['left', 'right'] as const) {
+        const flat = make(extra[which]);
+        const blocked = [...cuts, ...keepouts, ...handle, ...extra[which]].map((c) => s.keep(c.offset(WEB, 'Round')));
+        const cutZone = s.keep(s.keep(flat.offset(-2 * ts, 'Round')).subtract(union(s, blocked)));
+        sideEngrave[which] = engraver.panel({
+          key: `case:side-${which}`, name: `${which === 'left' ? 'Left' : 'Right'} side panel`, flat, centre,
+          r: which === 'left' ? [-1, 0] : [1, 0], u: [0, 1], upOutside: which === 'right', cutZone,
+        }, ts);
+      }
+    }
+    const engCut = (which: 'left' | 'right') => (sideEngrave[which]?.cut ? [sideEngrave[which]!.cut!] : []);
+    const panels: ShellParts['panels'] = extra.left.length || extra.right.length || engCut('left').length || engCut('right').length
       ? (['left', 'right'] as const).map((which) => {
-        const cs = make(extra[which]);
+        const cs = make([...extra[which], ...engCut(which)]);
         return { which, cs, pieces: pieces(cs) };
       })
       : [{ which: 'both', cs: sideFinal, pieces: pieces(sideFinal) }];
-    return { side: make([...extra.left, ...extra.right]), panels, wallFlats, strips, handle };
+    return { side: make([...extra.left, ...extra.right]), panels, wallFlats, strips, handle, engrave: { sides: sideEngrave, walls: wallEngrave } };
   };
 
   const caseParts = shellParts(profile.case, 'case', null);
@@ -809,16 +861,60 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
     });
   };
 
+  // Burnt wood, or the frosted mark a laser leaves on acrylic.
+  const burnt = cfg.laser.material.startsWith('acrylic') ? '#eef1f3' : cfg.laser.material.startsWith('mdf') ? '#24170e' : '#3a2213';
+  /** A panel's engraving in the preview, in the panel's local space (flat x, y; the sheet along z, `th` thick). */
+  const addDecals = (c: CompiledPanel, matrix: THREE.Matrix4, explode: ExplodeMove[], th: number, upOutside: boolean) => {
+    if (check) return;
+    for (const face of ['outside', 'inside'] as const) {
+      const art = c.faces[face];
+      // The face up in flat coordinates (+z) is at z = th; the other at z = 0.
+      const top = (face === 'outside') === upOutside;
+      const z0 = top ? th + 0.03 : -0.05;
+      const id = `engrave-${c.frame.key}-${face}`;
+      const name = `${c.frame.name} · engraved ${face}`;
+      const lineShapes = art.lines.flatMap((l) => l.slice(1).map((b, i) => segmentQuad(l[i], b, 0.3)));
+      const shapes = [...(art.fill ? [art.fill] : []), ...(lineShapes.length ? [polygon(s, lineShapes)] : [])];
+      if (shapes.length) {
+        const m = s.keep(s.keep(union(s, shapes).extrude(0.02)).translate([0, 0, z0]));
+        addPreview({ id, name, m, matrix, color: burnt, group: 'engrave', explode, edges: false });
+      }
+      art.images.forEach((im, k) => {
+        const z = top ? th + 0.06 : -0.06;
+        const o = applyAffine(im.m, [0, 0]), pu = applyAffine(im.m, [1, 0]), pv = applyAffine(im.m, [0, 1]);
+        preview.push({
+          id: `${id}-photo-${k}`, name, mesh: { positions: new Float32Array(0), indices: new Uint32Array(0) }, matrix: [...matrix.elements],
+          explode, color: burnt, opacity: 1, group: 'engrave', edges: false,
+          image: { href: im.href, invert: im.invert, corners: [[o[0], o[1], z], [pu[0] - o[0], pu[1] - o[1], 0], [pv[0] - o[0], pv[1] - o[1], 0]], clip: im.clip, z },
+        });
+      });
+    }
+  };
+
   const flatParts: FlatPart[] = [];
   const solidParts: SolidPart[] = [];
 
-  const pushFlat = (id: string, name: string, group: PartGroup, paints: string[], cs: CrossSection, lines: V2[][] = [], avoid: CrossSection[] = []) => {
+  const pushFlat = (id: string, name: string, group: PartGroup, paints: string[], cs: CrossSection, lines: V2[][] = [], avoid: CrossSection[] = [], engrave: (PartEngrave | null)[] = []) => {
     const qty = paints.length;
     const c = contours(cs);
     const b = bounds(c.flat());
-    const labelArea = avoid.length ? s.keep(cs.subtract(union(s, avoid))) : cs;
+    // The part name keeps off engraving on the face it is engraved on.
+    const art = engrave[0]?.top?.fill;
+    const keepOff = art?.length ? [...avoid, s.keep(polygon(s, art).offset(2, 'Round'))] : avoid;
+    const labelArea = keepOff.length ? s.keep(cs.subtract(union(s, keepOff))) : cs;
     const label = cfg.laser.labels ? labelSpot(s, labelArea, name) : null;
-    flatParts.push({ id, name, group, qty, thickness: t, contours: c, width: b.w, height: b.h, label, lines, texts: [], paints });
+    flatParts.push({ id, name, group, qty, thickness: t, contours: c, width: b.w, height: b.h, label, lines, texts: [], paints, ...(engrave.some(Boolean) ? { engrave } : {}) });
+  };
+  /** One face's engraving on a piece of a panel (the piece keeps the panel's coordinates; `shift` moves a wall into its wrap panel). */
+  const faceOn = (c: CompiledPanel | undefined, face: 'outside' | 'inside', piece: CrossSection, shift: V2 = [0, 0]): FaceArtFlat | null =>
+    c ? artOnPiece(s, c.faces[face], piece, shift) : null;
+  const sideEngraving = (sp: ShellParts, which: 'left' | 'right', piece: CrossSection) => {
+    const c = sp.engrave.sides[which];
+    return partEngrave({ outside: faceOn(c, 'outside', piece), inside: faceOn(c, 'inside', piece) }, which === 'right');
+  };
+  const stripEngraving = (sp: ShellParts, st: StripFlat, piece: CrossSection) => {
+    const on = (face: 'outside' | 'inside') => mergeArt(st.segments.map((g) => (g.item.kind === 'wall' ? faceOn(sp.engrave.walls.get(g.item.wall), face, piece, [0, g.y0]) : null)));
+    return partEngrave({ outside: on('outside'), inside: on('inside') }, true);
   };
 
   const shells: [ShellParts, 'case' | 'lid'][] = [[caseParts, 'case']];
@@ -832,14 +928,15 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         panel.pieces.forEach((piece, k) => {
           const of = panel.pieces.length > 1 ? ` (${k + 1} of ${panel.pieces.length})` : '';
           const paints = panel.which === 'both' ? [`${group}:side-left`, `${group}:side-right`] : [`${group}:side-${panel.which}`];
-          pushFlat(`${group}-side-${panel.which}-${k}`, `${prefix}Side panel${side}${of}`, group, paints, piece);
+          const engrave = panel.which === 'both' ? [sideEngraving(sp, 'left', piece), sideEngraving(sp, 'right', piece)] : [sideEngraving(sp, panel.which, piece)];
+          pushFlat(`${group}-side-${panel.which}-${k}`, `${prefix}Side panel${side}${of}`, group, paints, piece, [], [], engrave);
         });
       }
       sp.strips.forEach((st, i) => {
         const hingeZones = st.segments.filter((g) => g.item.kind === 'bend').map((g) => rect(s, -50, g.y0 - 2, W + 50, g.y1 + 2));
         st.pieces.forEach((piece, k) => {
           const of = st.pieces.length > 1 ? ` (${k + 1} of ${st.pieces.length})` : '';
-          pushFlat(`${group}-wall-${i}-${k}`, `${prefix}${st.name}${of}`, group, [`${group}:${st.name}`], piece.cs, piece.lines, hingeZones);
+          pushFlat(`${group}-wall-${i}-${k}`, `${prefix}${st.name}${of}`, group, [`${group}:${st.name}`], piece.cs, piece.lines, hingeZones, [stripEngraving(sp, st, piece.cs)]);
         });
       });
       if (group === 'case') {
@@ -893,6 +990,12 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
           }
         });
       });
+      // Engraving, drawn just off the face it is on.
+      for (const which of ['left', 'right'] as const) {
+        const c = sp.engrave.sides[which];
+        if (c) addDecals(c, lift.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, which === 'left' ? -ts : W)), [...lidMoves, { dir: [0, 0, which === 'left' ? -1 : 1], stage: 2 }], ts, which === 'right');
+      }
+      for (const [wall, c] of sp.engrave.walls) addDecals(c, lift.clone().multiply(wallMatrix(wall)), [...lidMoves, { dir: [wall.n[0], wall.n[1], 0], stage: 3 }], t, true);
       if (hinges && sp.strips.some((st) => st.lines.length)) {
         notes.push('Living hinges: bend the wrap panel slowly round the side panel. Birch ply bends best; acrylic and MDF will crack.');
       }
@@ -1044,6 +1147,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
     }));
   });
 
+  const engraveShapes = engraver.finish();
   // Sanity checks on sizes.
   if (laser) {
     const sw = cfg.laser.sheetW;
@@ -1136,7 +1240,13 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
   const sides = { case: contours(caseParts.side), lid: lidParts ? contours(lidParts.side) : null };
   // Acrylic comes in coloured sheets, so each colour is laid out on its own sheets and bought on its own.
   function nestByColour(): Sheet[] {
-    const nestOf = (parts: FlatPart[]) => nest(parts, cfg.laser.sheetW, cfg.laser.sheetH, cfg.laser.spacing, cfg.laser.kerf);
+    // Parts engraved on both faces get flip sheets after their cut sheets.
+    const nestOf = (parts: FlatPart[]) => {
+      const cut = nest(parts, cfg.laser.sheetW, cfg.laser.sheetH, cfg.laser.spacing, cfg.laser.kerf);
+      const all = [...cut, ...flipSheets(cut)];
+      all.forEach((sh, i) => (sh.index = i + 1));
+      return all;
+    };
     if (kind !== 'acrylic') return nestOf(flatParts);
     const groups = new Map<string, { swatch: Swatch; parts: FlatPart[] }>();
     for (const p of flatParts) {
@@ -1144,7 +1254,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         const sw = swatchOf(cfg, key);
         const g = groups.get(sw.id) ?? { swatch: sw, parts: [] };
         // One part per copy, so the two side panels can go on different colours.
-        g.parts.push({ ...p, qty: 1, paints: [p.paints[copy]] });
+        g.parts.push({ ...p, qty: 1, paints: [p.paints[copy]], ...(p.engrave ? { engrave: [p.engrave[copy]] } : {}) });
         groups.set(sw.id, g);
       });
     }
@@ -1153,7 +1263,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
     const base = baseSwatch(cfg).id;
     const all = [...groups.values()].sort((a, b) => Number(b.swatch.id === base) - Number(a.swatch.id === base)).flatMap(({ swatch, parts }) => {
       const sheets = nestOf(parts).map((sh) => ({ ...sh, colour: swatch.label }));
-      lines.push({ item: `${cfg.laser.thickness} mm ${swatchName('acrylic', swatch)} sheet, ${cfg.laser.sheetW} × ${cfg.laser.sheetH} mm`, qty: sheets.length,
+      lines.push({ item: `${cfg.laser.thickness} mm ${swatchName('acrylic', swatch)} sheet, ${cfg.laser.sheetW} × ${cfg.laser.sheetH} mm`, qty: sheets.filter((sh) => !sh.flip).length,
         note: swatch.id.startsWith('#') ? `Colour ${swatch.hex}` : undefined });
       return sheets;
     });
@@ -1164,7 +1274,15 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
   }
   const sheets = laser && !check ? nestByColour() : [];
   const sheetLine = bom.find((b) => b.item.includes(' mm sheet,'));
-  if (sheetLine) sheetLine.qty = sheets.length;
+  if (sheetLine) sheetLine.qty = sheets.filter((sh) => !sh.flip).length;
+  const flips = sheets.filter((sh) => sh.flip).length;
+  if (flips) {
+    const n = flatParts.filter((p) => p.engrave?.some((e) => e?.flip)).length;
+    notes.push(`${n} part${n > 1 ? 's are' : ' is'} engraved on both faces. Cut and engrave the cut sheets first; then for each of the ${flips} flip sheet${flips > 1 ? 's' : ''}, cut its red jig outlines from scrap card or MDF, drop the matching parts in face down without moving the jig, and run the engraving.`);
+  }
+  if (sheets.some((sh) => sh.placements.some((p) => p.art?.images.length))) {
+    notes.push('Photos are engraved from the SVG sheets: DXF files have no place for images, so they leave them out.');
+  }
   const estimates = laser ? laserEstimates(sheets) : {
     filamentGrams: solidParts.reduce((a, p) => a + p.volume * p.qty, 0) / 1000 * PETG_DENSITY,
     filamentMetres: solidParts.reduce((a, p) => a + p.volume * p.qty, 0) / (Math.PI * 0.875 ** 2) / 1000,
@@ -1180,5 +1298,5 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
       fix: { label: 'Place seams automatically', patch: { seams: { place: 'auto' } } },
     });
   }
-  return { profile, sides, flatParts, sheets, solidParts, tests, estimates, preview, warnings, notes, bom, stats };
+  return { profile, sides, flatParts, sheets, solidParts, tests, estimates, preview, warnings, notes, bom, stats, engrave: { panels: engraver.panels, shapes: engraveShapes } };
 }

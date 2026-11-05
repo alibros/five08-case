@@ -13,6 +13,9 @@ const metres = (mm: number) => `${(mm / 1000).toFixed(1)} m`;
 export function SheetsView({ cfg, design }: { cfg: CaseConfig; design: Design }) {
   const { sheets, estimates } = design;
   const parts = design.flatParts.reduce((a, p) => a + p.qty, 0);
+  const cutSheets = sheets.filter((sh) => !sh.flip).length;
+  const flips = sheets.length - cutSheets;
+  const engraved = estimates.engraveArea || estimates.scoreLength;
   const use = estimates.sheetUse ?? [];
   const avg = use.length ? use.reduce((a, b) => a + b, 0) / use.length : 0;
   const [hovered, setHovered] = useState<string | null>(null);
@@ -25,8 +28,10 @@ export function SheetsView({ cfg, design }: { cfg: CaseConfig; design: Design })
     <div className="output">
       <div className="output-head">
         <p className="output-sum">
-          <b>{parts}</b> parts on <b>{sheets.length}</b> sheet{sheets.length === 1 ? '' : 's'} of {cfg.laser.sheetW} × {cfg.laser.sheetH} mm ·{' '}
-          {pct(avg)} of the material used · {metres(estimates.cutLength ?? 0)} of cutting.{' '}
+          <b>{parts}</b> parts on <b>{cutSheets}</b> sheet{cutSheets === 1 ? '' : 's'} of {cfg.laser.sheetW} × {cfg.laser.sheetH} mm ·{' '}
+          {pct(avg)} of the material used · {metres(estimates.cutLength ?? 0)} of cutting
+          {engraved ? <> · {Math.round((estimates.engraveArea ?? 0) / 100)} cm² engraved{estimates.scoreLength ? `, ${metres(estimates.scoreLength)} scored` : ''}</> : null}
+          {flips ? <> · <b>{flips}</b> flip sheet{flips > 1 ? 's' : ''} for engraving undersides</> : null}.{' '}
           <span className="muted">Kerf ({cfg.laser.kerf} mm) is already allowed for.</span>
         </p>
       </div>
@@ -42,10 +47,12 @@ export function SheetsView({ cfg, design }: { cfg: CaseConfig; design: Design })
           />
         )}
         {sheets.map((sh, i) => (
-          <SheetCard key={sh.index} sheet={sh} title={`Sheet ${sh.index}${sh.colour ? ` · ${sh.colour}` : ''}`} use={use[i]}
-            file={`sheet-${sh.index}${sh.colour ? `-${sh.colour.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : ''}`}
-            hovered={hovered} onHover={setHovered} fill={fill}
-            note={sh.placements.map((p) => p.part.name).join(', ')} />
+          <SheetCard key={sh.index} sheet={sh} title={`${sh.flip ? 'Flip sheet' : 'Sheet'} ${sh.index}${sh.colour ? ` · ${sh.colour}` : ''}`} use={sh.flip ? undefined : use[i]}
+            file={`${sh.flip ? 'flip' : 'sheet'}-${sh.index}${sh.colour ? `-${sh.colour.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : ''}`}
+            hovered={hovered} onHover={setHovered} fill={fill} className={sh.flip ? 'flip' : ''}
+            note={sh.flip
+              ? `Cut the red jig from scrap, drop these parts in face down, then engrave: ${sh.placements.map((p) => p.part.name).join(', ')}`
+              : sh.placements.map((p) => p.part.name).join(', ')} />
         ))}
       </div>
     </div>
@@ -84,6 +91,7 @@ function SheetCard({ sheet, title, note, file, use, className = '', hovered = nu
             >
               <title>{p.part.name}</title>
             </path>
+            {p.art && <SheetArt art={p.art} H={H} id={`${sheet.index}-${i}`} />}
             {p.lines.length > 0 && (
               <path d={p.lines.map((l) => `M${l.map(([x, y]) => `${x.toFixed(2)},${(H - y).toFixed(2)}`).join('L')}`).join('')} className="sheet-slit" />
             )}
@@ -117,6 +125,29 @@ function SheetCard({ sheet, title, note, file, use, className = '', hovered = nu
         </span>
       </figcaption>
     </figure>
+  );
+}
+
+/** Engraving on a placed part: photos, filled areas and score lines, in the burn colour. */
+function SheetArt({ art, H, id }: { art: NonNullable<Placement['art']>; H: number; id: string }) {
+  const pt = ([x, y]: [number, number]) => `${x.toFixed(2)},${(H - y).toFixed(2)}`;
+  return (
+    <g pointerEvents="none">
+      {art.images.map((im, k) => {
+        const m = [im.m[0], -im.m[1], im.m[2], -im.m[3], im.m[4], H - im.m[5]];
+        return (
+          <g key={k}>
+            <clipPath id={`clip-${id}-${k}`}><path d={im.clip.map((c) => `M${c.map(pt).join('L')}Z`).join('')} clipRule="evenodd" /></clipPath>
+            <g clipPath={`url(#clip-${id}-${k})`}>
+              <image href={im.href} x={0} y={0} width={1} height={1} preserveAspectRatio="none" transform={`matrix(${m.join(' ')})`}
+                style={{ mixBlendMode: 'multiply', filter: im.invert ? 'invert(1)' : undefined }} opacity={0.85} />
+            </g>
+          </g>
+        );
+      })}
+      {art.fill.length > 0 && <path d={art.fill.map((c) => `M${c.map(pt).join('L')}Z`).join('')} fillRule="evenodd" className="sheet-engrave" />}
+      {art.lines.length > 0 && <path d={art.lines.map((c) => `M${c.map(pt).join('L')}`).join('')} className="sheet-score" />}
+    </g>
   );
 }
 
