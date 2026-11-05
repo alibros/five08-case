@@ -1,0 +1,116 @@
+/*
+ * Look: a bench instrument. Warm graphite (dark) or drafting paper (light),
+ * DIN-style lettering like panel silkscreen, mono read-outs for numbers and
+ * one signal-orange accent, the colour of a patch cable.
+ */
+:root {
+  --bg: #0e0e0d;
+  --panel: #161615;
+  --panel-2: #1d1d1b;
+  --raised: #2a2927;
+  --input: #0b0b0a;
+  --line: #2a2926;
+  --line-strong: #3e3c38;
+  --text: #eceae4;
+  --muted: #8f8b82;
+  --faint: #5f5c56;
+  --accent: #ff6a2b;
+  --accent-text: #ff8650;
+  --accent-soft: rgb(255 106 43 / 0.13);
+  --on-accent: #1a0c04;
+  --cap: #d8d4cb;
+  --warn: #ff6470;
+  --warn-soft: rgb(255 100 112 / 0.09);
+  --ok: #73d48a;
+  --wood: #d9b58f;
+  --wood-2: #c2a07e;
+  --wood-edge: #8a6440;
+  --sheet: #2a2a27;
+  --viewer-bg: #111110;
+  --viewer-bg-hi: #1f1e1b;
+  --shadow-ink: #000000;
+  --grid-cell: #262522;
+  --grid-section: #383631;
+  --paper-grid: rgb(236 234 228 / 0.035);
+  --paper-grid-major: rgb(236 234 228 / 0.07);
+  --overlay: rgb(22 22 21 / 0.84);
+  --shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --r: 4px;
+  --r-lg: 6px;
+  --font-ui: 'Barlow', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-cond: 'Barlow Semi Condensed', 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Light theme: follows the system unless the user picked dark, or forced with data-theme. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    --bg: #e8e6df;
+    --panel: #f6f5f1;
+    --panel-2: #efede7;
+    --raised: #ffffff;
+    --input: #ffffff;
+    --line: #d8d5cc;
+    --line-strong: #bdb9ae;
+    --text: #1b1a17;
+    --muted: #66635b;
+    --faint: #9c988e;
+    --accent: #d94f16;
+    --accent-text: #b5400e;
+    --accent-soft: rgb(217 79 22 / 0.1);
+    --on-accent: #ffffff;
+    --cap: #2b2a27;
+    --warn: #c41d3a;
+    --warn-soft: rgb(196 29 58 / 0.07);
+    --ok: #2f9e55;
+    --sheet: #e4e0d6;
+    --viewer-bg: #e3e0d8;
+    --viewer-bg-hi: #f7f6f2;
+    --shadow-ink: #3b2a14;
+    --grid-cell: #d8d4cb;
+    --grid-section: #c4bfb3;
+    --paper-grid: rgb(27 26 23 / 0.045);
+    --paper-grid-major: rgb(27 26 23 / 0.085);
+    --overlay: rgb(250 249 246 / 0.86);
+    --shadow: 0 12px 32px rgb(60 50 30 / 0.16);
+    color-scheme: light;
+  }
+}
+:root[data-theme='light'] {
+  --bg: #e8e6df;
+  --panel: #f6f5f1;
+  --panel-2: #efede7;
+  --raised: #ffffff;
+  --input: #ffffff;
+  --line: #d8d5cc;
+  --line-strong: #bdb9ae;
+  --text: #1b1a17;
+  --muted: #66635b;
+  --faint: #9c988e;
+  --accent: #d94f16;
+  --accent-text: #b5400e;
+  --accent-soft: rgb(217 79 22 / 0.1);
+  --on-accent: #ffffff;
+  --cap: #2b2a27;
+  --warn: #c41d3a;
+  --warn-soft: rgb(196 29 58 / 0.07);
+  --ok: #2f9e55;
+  --sheet: #e4e0d6;
+  --viewer-bg: #e3e0d8;
+  --viewer-bg-hi: #f7f6f2;
+  --shadow-ink: #3b2a14;
+  --grid-cell: #d8d4cb;
+  --grid-section: #c4bfb3;
+  --paper-grid: rgb(27 26 23 / 0.045);
+  --paper-grid-major: rgb(27 26 23 / 0.085);
+  --overlay: rgb(250 249 246 / 0.86);
+  --shadow: 0 12px 32px rgb(60 50 30 / 0.16);
+  color-scheme: light;
+}

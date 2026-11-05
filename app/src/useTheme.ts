@@ -1,0 +1,59 @@
+import { useCallback, useEffect, useState } from 'react';
+
+export type ThemeChoice = 'auto' | 'light' | 'dark';
+const KEY = 'eurorack-theme';
+const EVENT = 'eurorack-themechange';
+
+function apply(choice: ThemeChoice) {
+  if (choice === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = choice;
+  window.dispatchEvent(new Event(EVENT));
+}
+
+function stored(): ThemeChoice {
+  try {
+    const v = localStorage.getItem(KEY);
+    if (v === 'light' || v === 'dark') return v;
+  } catch {
+    // Storage blocked: follow the system.
+  }
+  return 'auto';
+}
+
+/** Theme preference: follows the system ("auto") or is pinned to light or dark. */
+export function useTheme() {
+  const [choice, setChoice] = useState<ThemeChoice>(stored);
+  useEffect(() => apply(choice), [choice]);
+  const cycle = useCallback(() => {
+    setChoice((c) => {
+      const next: ThemeChoice = c === 'auto' ? 'light' : c === 'light' ? 'dark' : 'auto';
+      try {
+        localStorage.setItem(KEY, next);
+      } catch {
+        // Not critical.
+      }
+      return next;
+    });
+  }, []);
+  return { choice, cycle };
+}
+
+/** Reads CSS custom properties, re-reading whenever the theme or system scheme changes. */
+export function useCssVars<T extends string>(names: readonly T[]): Record<T, string> {
+  const read = useCallback(() => {
+    const style = getComputedStyle(document.documentElement);
+    return Object.fromEntries(names.map((n) => [n, style.getPropertyValue(n).trim()])) as Record<T, string>;
+  }, [names]);
+  const [vars, setVars] = useState(read);
+  useEffect(() => {
+    const update = () => setVars(read());
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    window.addEventListener(EVENT, update);
+    media.addEventListener('change', update);
+    return () => {
+      window.removeEventListener(EVENT, update);
+      media.removeEventListener('change', update);
+    };
+  }, [read]);
+  return vars;
+}
