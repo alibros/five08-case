@@ -1022,7 +1022,10 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
           ...ribs.map((rb): [number, number] => [rb.z - ribT / 2 - 12, rb.z + ribT / 2 + 12]),
         ]
         : [];
-      const pieces = splitForPrinter(s, body, shell, keep, cfg, notes, `${prefix.toLowerCase()} body`, tally, avoid, avoidZ, seamReport);
+      // Which axes the body is cut along: pieces only move apart along those in the exploded view,
+      // since the joints interlock across the others.
+      const cutAxes = new Set<number>([2]);
+      const pieces = splitForPrinter(s, body, shell, keep, cfg, notes, `${prefix.toLowerCase()} body`, tally, avoid, avoidZ, Object.assign(seamReport, { axes: cutAxes }));
       const bb = body.boundingBox();
       // The right-hand end prints upside down so its side panel sits on the bed.
       const isRightEnd = (p: Manifold) => {
@@ -1041,7 +1044,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         const holdsRib = group === 'case' && ribs.some((rb) => pb.min[2] < rb.z + ribT / 2 && pb.max[2] > rb.z - ribT / 2);
         const d = [0, 1, 2].map((k) => {
           const whole = pb.max[k] - pb.min[k] >= 0.8 * (bb.max[k] - bb.min[k]);
-          return whole || (holdsRib && k < 2) ? 0 : Math.sign((pb.min[k] + pb.max[k]) / 2 - centre[k]);
+          return whole || !cutAxes.has(k) || (holdsRib && k < 2) ? 0 : Math.sign((pb.min[k] + pb.max[k]) / 2 - centre[k]);
         });
         const dir: ExplodeMove[] = [...(group === 'lid' ? [LID_LIFT] : []), { dir: [d[0], d[1], d[2]], stage: 2 }];
         addPreview({ id: `${group}-piece-${i}`, name, m: p, matrix: group === 'lid' ? lidLift : undefined, color: COLORS.print[i % COLORS.print.length], group, explode: dir, paint: `${group}:body-${i}` });

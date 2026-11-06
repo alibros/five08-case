@@ -54,7 +54,16 @@ describe('exploded view', () => {
     const base = LAYOUT_PRESETS.find((p) => p.id === 'stepped9u')!.apply(structuredClone(DEFAULT_CONFIG));
     return [`stepped9u print, ${joint}`, { ...base, build: 'print' as const, print: { ...base.print, joint } }] as const;
   });
-  it.each(joints)('%s: no parts pass through each other at any point', (_name, cfg) => {
+  // A 42 HP tiered case whose 254 mm profile is also cut front to back on a 256 mm bed: the extra
+  // seams get tongues along the walls, beside each across-width joint.
+  const deepCase = (joint: CaseConfig['print']['joint']): CaseConfig => ({
+    ...structuredClone(DEFAULT_CONFIG), hp: 42, moduleDepth: 40, bottomClearance: 0, lip: 0, sideMargin: 2, cornerRadius: 0,
+    rows: [{ id: 'a', format: '3U', angle: 5, gapBefore: 0 }, { id: 'b', format: '3U', angle: 55, gapBefore: 0 }],
+    rail: 'printed', printedRailStyle: 'tapped', top: 'angle', topAngle: 10, build: 'print',
+    print: { ...DEFAULT_CONFIG.print, wall: 4, side: 5, joint },
+  });
+  const deep = (['finger', 'tongue', 'flange', 'inserts', 'pins'] as const).map((joint) => [`42 HP deep tiered print, ${joint}`, deepCase(joint)] as const);
+  it.each([...joints, ...deep])('%s: no parts pass through each other at any point', (_name, cfg) => {
     expect(clashes(cfg, STEPS)).toEqual([]);
   }, 30000);
 

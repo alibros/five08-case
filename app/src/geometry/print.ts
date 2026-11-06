@@ -37,7 +37,7 @@ export function printBody(s: Scope, sp: ShellParts, shell: Shell, W: number, ts:
  */
 export function splitForPrinter(
   s: Scope, body: Manifold, shell: Shell, keepout: V2[][], cfg: CaseConfig, notes: string[], label: string, tally: Tally,
-  avoid: V2[] = [], avoidZ: [number, number][] = [], report?: { ignored: boolean },
+  avoid: V2[] = [], avoidZ: [number, number][] = [], report?: { ignored: boolean; axes?: Set<number> },
 ): Manifold[] {
   const tongue = cfg.print.joint === 'tongue' && cfg.print.wall >= TONGUE_MIN_WALL;
   const bed = [cfg.print.bedX, cfg.print.bedY, cfg.print.bedZ].map((v) => v - 4);
@@ -118,18 +118,27 @@ export function splitForPrinter(
   cutAll(2, cutsZ);
 
   // Then cut front-to-back or top-to-bottom, but only pieces still too big for the bed, one
-  // axis at a time, so a section that already fits isn't sliced into slivers.
+  // axis at a time, so a section that already fits isn't sliced into slivers. These seams get the
+  // same joint as the across-width ones, in the walls (see `profileSeamJoint`); the side panels,
+  // which print flat on the bed, get filament pins to line them up.
+  // Room on the bed for what stands out of a section: the side-panel fingers (and a wall tongue, which is shorter).
+  const reach = joint === 'pins' ? 0 : FINGER.depth + 1;
   const fitsXY = (x: number, y: number) => (x <= bed[0] && y <= bed[1]) || (x <= bed[1] && y <= bed[0]);
+  // How far the across-width joint reaches either side of its seam: these joints keep out of it.
+  const zMargin = 1 + (joint === 'finger' ? FINGER.depth + FINGER.gap : joint === 'tongue' ? TONGUE + 0.4 : joint === 'pins' ? 0 : LUG_HALF + LUG_REACH * 1.25 + 1);
+  const sideT = cfg.print.side;
   let cutXY = false;
+  const usedXY = new Set<string>();
   const splitXY = (p: Manifold): Manifold[] => {
     const pb = p.boundingBox();
     const size = [pb.max[0] - pb.min[0], pb.max[1] - pb.min[1]];
     if (fitsXY(size[0], size[1])) return [p];
     cutXY = true;
-    const opts = [[0, 1], [1, 0]].map(([i, j]) => ({ n: [ceil(size[0] / bed[i]), ceil(size[1] / bed[j])], len: [bed[i], bed[j]] }));
+    const opts = [[0, 1], [1, 0]].map(([i, j]) => ({ n: [ceil(size[0] / (bed[i] - reach)), ceil(size[1] / (bed[j] - reach))], len: [bed[i] - reach, bed[j] - reach] }));
     const pick = opts.reduce((a, b) => (a.n[0] * a.n[1] <= b.n[0] * b.n[1] ? a : b));
-    const axis = pick.n[0] > 1 ? 0 : 1;
+    const axis = (pick.n[0] > 1 ? 0 : 1) as 0 | 1;
     const n = pick.n[axis];
+    report?.axes?.add(axis);
     // Slide each cut (as far as the bed allows) to keep it 10 mm clear of the rail screws.
     const slack = Math.max(0, Math.min(20, (pick.len[axis] - size[axis] / n) / 2));
     const cuts = evenCuts(pb.min[axis], pb.max[axis], n).map((c) => {
@@ -146,19 +155,69 @@ export function splitForPrinter(
       }
       return best;
     });
+    // The stretch across the width the joint runs (clear of the side panels and the across-width
+    // joints), and which end is down as the piece prints (the right-hand end prints upside down).
+    const leftEnd = pb.min[2] < bb.min[2] + 0.5;
+    const rightEnd = pb.max[2] > bb.max[2] - 0.5;
+    const seamNear = (z: number) => cutsZ.reduce((a, c) => (Math.abs(c - z) < Math.abs(a - z) ? c : a), Infinity);
+    const span: SeamSpan = {
+      lo: leftEnd ? bb.min[2] + sideT : seamNear(pb.min[2]) + zMargin,
+      hi: rightEnd ? bb.max[2] - sideT : seamNear(pb.max[2]) - zMargin,
+      downAtHi: rightEnd && !leftEnd,
+    };
+    // The chosen joint in the walls, and fingers in the plane of each side panel (the panels carry
+    // the case, so they must interlock too); pins wherever neither fits, or for the pins joint.
+    const walls = joint === 'pins' || span.hi - span.lo < 30 ? cuts.map(() => null) : cuts.map((c) => profileSeamJoint(s, shell, keepout, joint, axis, c, span, tally));
+    const panelZ: [number, number][] = [
+      ...(leftEnd ? [[bb.min[2], bb.min[2] + sideT] as [number, number]] : []),
+      ...(rightEnd ? [[bb.max[2] - sideT, bb.max[2]] as [number, number]] : []),
+    ];
+    const sides = joint === 'pins' || !panelZ.length ? cuts.map(() => null) : cuts.map((c) => sideFingers(s, shell, axis, c, panelZ, avoid));
+    const inWalls = (z: number) => z > span.lo - 1 && z < span.hi + 1;
     let q = p;
-    for (const c of cuts) q = addPins(s, q, axis as 0 | 1, c, tally);
+    cuts.forEach((c, k) => {
+      if (walls[k] && sides[k]) return;
+      q = addPins(s, q, axis, c, tally, walls[k] ? (z) => !inWalls(z) : sides[k] ? inWalls : undefined);
+    });
+    const joints = cuts.map((_, k) => {
+      const list: SeamJoint[] = [walls[k], sides[k]].filter((j): j is SeamJoint => !!j);
+      if (!list.length) return null;
+      const all = (key: 'add' | 'cut' | 'lugs') => {
+        const ms = list.flatMap((j) => (j[key] ? [j[key]!] : []));
+        return ms.length ? unionSolids(s, ms) : undefined;
+      };
+      return { add: all('add'), cut: all('cut'), lugs: all('lugs') };
+    });
+    for (const j of joints) if (j?.lugs) q = s.keep(q.add(j.lugs));
+    const whole = q;
+    for (const j of joints) if (j?.cut) q = s.keep(q.subtract(j.cut));
     let parts = [q];
     for (const c of cuts) {
       const normal: [number, number, number] = [0, 0, 0];
       normal[axis] = 1;
       parts = parts.flatMap((r) => r.splitByPlane(normal, c).map((x) => s.keep(x)).reverse().filter((x) => !x.isEmpty()));
     }
+    // Fingers or a tongue join the piece just below their seam; only where there is material (not through a hole).
+    joints.forEach((j, k) => {
+      if (!j?.add) return;
+      const i = parts.findIndex((r) => Math.abs(r.boundingBox().max[axis] - cuts[k]) < 0.6);
+      if (i >= 0) parts[i] = s.keep(parts[i].add(s.keep(j.add.intersect(whole))));
+    });
+    if (walls.some(Boolean)) usedXY.add(joint);
+    if (sides.some(Boolean)) usedXY.add('sides');
+    if (cuts.some((_, k) => !walls[k] || !sides[k])) usedXY.add('pins');
     return parts.flatMap(splitXY);
   };
   pieces = pieces.flatMap(splitXY);
   if (cutXY) {
-    notes.push(`The ${label} profile is larger than the bed, so it is also cut front-to-back or top-to-bottom. Glue those seams with the filament pins.`);
+    const how = usedXY.has('finger') ? 'fingers across each wall, angled at 45° so they print without support (slide each pair together along that angle before joining the halves)'
+      : usedXY.has('tongue') ? 'a tongue running up each wall into a groove'
+      : usedXY.has('flange') ? 'bolted lugs inside the walls (M3 bolts and nuts)'
+      : usedXY.has('inserts') ? 'lugs inside the walls with M3 screws into heat-set inserts'
+      : 'filament pins';
+    const sides = usedXY.has('sides') ? ', and fingers in the plane of each side panel between the walls' : '';
+    const glue = joint === 'flange' || joint === 'inserts' ? 'Glue the side-panel fingers if the case need not come apart.' : 'Glue them (CA or epoxy) and clamp.';
+    notes.push(`The ${label} profile is larger than the bed, so it is also cut front-to-back or top-to-bottom. Those seams are joined with ${how}${sides}. ${glue}`);
   }
   return pieces;
 }
@@ -265,8 +324,258 @@ function flangeChamfer(s: Scope, band: CrossSection, flange: CrossSection, reach
   return s.keep(roof.intersect(s.keep(flange.extrude(height))));
 }
 
-/** Pin holes across a cut plane perpendicular to x (axis 0), y (axis 1) or z (axis 2, across the width). */
-export function addPins(s: Scope, body: Manifold, axis: 0 | 1 | 2, c: number, tally: Tally): Manifold {
+/** A joint on a cut across the profile: `add` joins the piece below the cut, `cut` comes out of the piece above, `lugs` go on both before the cut. */
+type SeamJoint = { add?: Manifold; cut?: Manifold; lugs?: Manifold };
+
+/** Where a joint across the profile runs across the width, and which end of it is down as it prints. */
+interface SeamSpan {
+  lo: number;
+  hi: number;
+  downAtHi: boolean;
+}
+
+/** Joint lug sizes, shared by the across-width flanges and the lugs on profile seams. */
+const LUG_REACH = 9; // how far a lug reaches into the case
+const LUG_HALF = 6; // lug thickness either side of the cut
+
+/**
+ * The chosen joint on a cut across the profile (perpendicular to x, axis 0, or y, axis 1, at c),
+ * in the walls it crosses: `add` joins the piece below the cut, `cut` comes out of the piece above,
+ * `lugs` are added to both before the cut. Null when no wall here can take it.
+ */
+function profileSeamJoint(
+  s: Scope, shell: Shell, keepout: V2[][], joint: string, axis: 0 | 1, c: number, span: SeamSpan, tally: Tally,
+): { add?: Manifold; cut?: Manifold; lugs?: Manifold } | null {
+  if (joint === 'tongue') {
+    const t = wallTongues(s, shell, axis, c, span.lo, span.hi, span.downAtHi);
+    return t && { add: t.tongue, cut: t.groove };
+  }
+  if (joint === 'finger') return wallFingers(s, shell, axis, c, span);
+  if (joint === 'flange' || joint === 'inserts') return seamLugs(s, shell, keepout, axis, c, span, tally, joint === 'inserts');
+  return null;
+}
+
+/** A wall the cut crosses: where along it, and helpers to place points in its frame. */
+function crossings(shell: Shell, axis: 0 | 1, c: number, room: number) {
+  return shell.walls.flatMap((w) => {
+    const ea = w.e[axis];
+    // Walls running along the cut have nothing to join across it.
+    if (Math.abs(ea) < 0.35) return [];
+    const dir = Math.sign(ea);
+    const crossAt = (nn: number) => (c - w.origin[axis] - w.n[axis] * nn) / ea;
+    const at = (u: number, nn: number) => add(w.origin, add(mul(w.e, u), mul(w.n, nn)));
+    // A quad across the wall from depth n0 to n1, from `back` behind the cut to `out` past it (along the wall).
+    const quad = (n0: number, n1: number, back: number, out: number) =>
+      [at(crossAt(n0) - back * dir, n0), at(crossAt(n0) + out * dir, n0), at(crossAt(n1) + out * dir, n1), at(crossAt(n1) - back * dir, n1)];
+    const ok = [-1, w.thickness + 1].every((nn) => crossAt(nn) - room > 0 && crossAt(nn) + room < w.length);
+    return ok ? [{ w, crossAt, at, quad }] : [];
+  });
+}
+
+const prismPts = (pts: V2[], z0: number, z1: number): [number, number, number][] =>
+  pts.flatMap((p) => [[p[0], p[1], z0], [p[0], p[1], z1]] as [number, number, number][]);
+
+/**
+ * Fingers across each wall the cut crosses: alternate stretches across the width, full wall
+ * thickness, standing FINGER.depth out along the wall from the piece below the cut. They lean at
+ * 45° (rising as they reach out, from the end that is down as the piece prints), so neither the
+ * fingers nor the roofs of their notches overhang; the pieces slide together along that lean.
+ */
+function wallFingers(s: Scope, shell: Shell, axis: 0 | 1, c: number, span: SeamSpan): { add: Manifold; cut: Manifold } | null {
+  const D = FINGER.depth;
+  const g = FINGER.gap;
+  const lean = span.downAtHi ? -1 : 1;
+  const from = span.lo + (lean < 0 ? D + g : 0);
+  const to = span.hi - (lean > 0 ? D + g : 0);
+  const usable = to - from;
+  if (usable < FINGER.width) return null;
+  const count = Math.max(1, Math.floor(usable / FINGER.width) | 1);
+  const step = usable / count;
+  const fingers: Manifold[] = [];
+  const notches: Manifold[] = [];
+  for (const x of crossings(shell, axis, c, D + 2)) {
+    const t = x.w.thickness;
+    for (let k = 0; k < count; k += 2) {
+      const z0 = from + k * step;
+      const z1 = z0 + step;
+      // A parallelogram along the wall: from 0.5 mm inside the lower piece out to D, rising 1:1.
+      fingers.push(s.keep(mf().Manifold.hull([
+        ...prismPts(x.quad(0, t, 0.5, -0.49), z0 - lean * 0.5, z1 - lean * 0.5),
+        ...prismPts(x.quad(0, t, -D + 0.01, D), z0 + lean * D, z1 + lean * D),
+      ])));
+      notches.push(s.keep(mf().Manifold.hull([
+        ...prismPts(x.quad(-0.5, t + 0.5, 0.01, 0), z0 - g, z1 + g),
+        ...prismPts(x.quad(-0.5, t + 0.5, -(D + g) + 0.01, D + g), z0 - g + lean * (D + g), z1 + g + lean * (D + g)),
+      ])));
+    }
+  }
+  if (!fingers.length) return null;
+  return { add: unionSolids(s, fingers), cut: unionSolids(s, notches) };
+}
+
+/**
+ * Fingers in the plane of the side panels across a cut through the profile: alternate stretches up
+ * the seam, between the walls and clear of the rail screws, full panel thickness, standing
+ * FINGER.depth out of the piece below the cut. They print flat like the panel, and let the pieces
+ * slide together straight or at the wall fingers' 45°.
+ */
+function sideFingers(s: Scope, shell: Shell, axis: 0 | 1, c: number, panelZ: [number, number][], avoid: V2[]): { add: Manifold; cut: Manifold } | null {
+  const D = FINGER.depth;
+  const g = FINGER.gap;
+  const zone = s.keep(polygon(s, shell.envelope).offset(-1.5, 'Miter'));
+  const keep = avoid.length ? s.keep(zone.subtract(union(s, avoid.map((p) => s.keep(s.keep(mf().CrossSection.circle(5)).translate(p)))))) : zone;
+  const polys = contours(keep);
+  const other = 1 - axis;
+  const at = (t: number, along: number): V2 => (axis === 0 ? [along, t] : [t, along]);
+  // Stretches of the seam line where a finger and its notch both fit.
+  const all = polys.flat();
+  const lo = Math.min(...all.map((p) => p[other]));
+  const hi = Math.max(...all.map((p) => p[other]));
+  const runs: [number, number][] = [];
+  let start: number | null = null;
+  for (let t = lo; t <= hi + 0.5; t += 0.5) {
+    const ok = t <= hi && [c - 1, c, c + D + g + 0.5].every((x) => pointInside(polys, at(t, x)));
+    if (ok && start === null) start = t;
+    if (!ok && start !== null) {
+      runs.push([start, t - 0.5]);
+      start = null;
+    }
+  }
+  const fingers: Manifold[] = [];
+  const notches: Manifold[] = [];
+  const M = mf().Manifold;
+  const box = (t0: number, t1: number, x0: number, x1: number, z0: number, z1: number) => {
+    const [p, q] = [at(t0, x0), at(t1, x1)];
+    const min: [number, number, number] = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), z0];
+    return s.keep(s.keep(M.cube([Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1]), z1 - z0])).translate(min));
+  };
+  for (const [a, b] of runs) {
+    const len = b - a;
+    if (len < 1.5 * FINGER.width) continue;
+    const n = Math.max(1, Math.floor(len / FINGER.width) | 1);
+    const step = len / n;
+    for (let k = 0; k < n; k += 2) {
+      const t0 = a + k * step;
+      const t1 = t0 + step;
+      for (const [z0, z1] of panelZ) {
+        fingers.push(box(t0, t1, c - 0.5, c + D, z0 - 0.5, z1 + 0.5));
+        // From a little behind the cut: a face on the cut plane itself confuses the split.
+        notches.push(box(t0 - g, t1 + g, c - 0.3, c + D + g, z0 - 1, z1 + 1));
+      }
+    }
+  }
+  if (!fingers.length) return null;
+  return { add: unionSolids(s, fingers), cut: unionSolids(s, notches) };
+}
+
+/**
+ * Lugs inside each wall the cut crosses, one each side of it, held by an M3 bolt (or a screw into
+ * a heat-set insert) along the cut: a few across the width. Bevelled underneath (as the piece
+ * prints) so they need no support; kept out of the rails, modules and power.
+ */
+function seamLugs(s: Scope, shell: Shell, keepout: V2[][], axis: 0 | 1, c: number, span: SeamSpan, tally: Tally, inserts: boolean): { lugs: Manifold; cut: Manifold } | null {
+  const band = wallBand(s, shell);
+  const inside = polygon(s, shell.envelope);
+  let ring = s.keep(s.keep(s.keep(band.offset(LUG_REACH, 'Miter')).intersect(inside)).subtract(band));
+  if (keepout.length) ring = s.keep(ring.subtract(s.keep(union(s, keepout.map((k) => polygon(s, k))).offset(0.5, 'Miter'))));
+  const boltZone = contours(s.keep(ring.offset(-3.6, 'Round')));
+  const slab = polygon(s, axis === 0
+    ? [[c - LUG_HALF, -1e4], [c + LUG_HALF, -1e4], [c + LUG_HALF, 1e4], [c - LUG_HALF, 1e4]]
+    : [[-1e4, c - LUG_HALF], [1e4, c - LUG_HALF], [1e4, c + LUG_HALF], [-1e4, c + LUG_HALF]]);
+  const LUG = 20;
+  const chamfer = LUG_REACH * 1.25;
+  const n = Math.max(1, Math.floor((span.hi - span.lo - chamfer) / 70));
+  const lugs: Manifold[] = [];
+  const holes: Manifold[] = [];
+  const M = mf().Manifold;
+  // Turns a cylinder made along z to lie along the cut's axis.
+  const alongAxis = (m: Manifold) => s.keep(m.rotate(axis === 0 ? [0, 90, 0] : [-90, 0, 0]));
+  for (const x of crossings(shell, axis, c, LUG_HALF + 2)) {
+    const bolt = x.at(x.crossAt(0), -LUG_REACH / 2);
+    if (!pointInside(boltZone, bolt)) continue;
+    // The lug: the ring near this crossing, both sides of the cut.
+    const near = s.keep(s.keep(mf().CrossSection.circle(LUG_REACH + 4)).translate(bolt));
+    const shape = s.keep(s.keep(ring.intersect(slab)).intersect(near));
+    if (shape.isEmpty()) continue;
+    const pts = contours(shape).flat();
+    const root = contours(s.keep(shape.intersect(s.keep(band.offset(0.8, 'Miter'))))).flat();
+    if (!root.length) continue;
+    for (let k = 0; k < n; k++) {
+      const zc = span.lo + chamfer / 2 + ((k + 0.5) * (span.hi - span.lo - chamfer)) / n;
+      const z0 = Math.max(span.lo, zc - LUG / 2 - (span.downAtHi ? 0 : chamfer));
+      const z1 = Math.min(span.hi, zc + LUG / 2 + (span.downAtHi ? chamfer : 0));
+      // Full size away from the down end, narrowing to the wall over `chamfer` towards it.
+      const hull = s.keep(M.hull(span.downAtHi
+        ? [...prismPts(pts, z0, z1 - chamfer), ...prismPts(root, z0, z1)]
+        : [...prismPts(pts, z0 + chamfer, z1), ...prismPts(root, z0, z1)]));
+      lugs.push(s.keep(hull.intersect(s.keep(s.keep(shape.extrude(z1 - z0)).translate([0, 0, z0])))));
+      const zb = (z0 + z1) / 2 + (span.downAtHi ? -chamfer / 2 : chamfer / 2);
+      const place = (m: Manifold, from: number) => {
+        const o: [number, number, number] = [bolt[0], bolt[1], zb];
+        o[axis] = from;
+        return s.keep(alongAxis(m).translate(o));
+      };
+      if (inserts) {
+        // A screw from the upper lug into an insert melted into the lower one, from the seam face.
+        holes.push(place(M.cylinder(LUG_HALF + 1, M3.clearance / 2, -1, 24), c - 0.5));
+        holes.push(place(M.cylinder(M3.insertDepth + 0.5, M3.insertHole / 2, -1, 24), c - M3.insertDepth));
+        tally.flangeInserts += 1;
+      } else {
+        holes.push(place(M.cylinder(2 * LUG_HALF + 2, M3.clearance / 2, -1, 24), c - LUG_HALF - 1));
+        tally.flangeBolts += 1;
+      }
+    }
+  }
+  if (!lugs.length) return null;
+  return { lugs: unionSolids(s, lugs), cut: unionSolids(s, holes) };
+}
+
+/**
+ * Tongues for a cut across the profile (perpendicular to x, axis 0, or y, axis 1, at c): one along
+ * each wall the cut crosses, standing TONGUE out along the wall from the piece below the cut, inset
+ * from both wall faces, and running across the width from lo to hi. Its bottom end (as the piece
+ * prints) is bevelled at 45° so it needs no support. The groove is the same, a little bigger.
+ */
+export function wallTongues(s: Scope, shell: Shell, axis: 0 | 1, c: number, lo: number, hi: number, downAtHi: boolean): { tongue: Manifold; groove: Manifold } | null {
+  const tongues: Manifold[] = [];
+  const grooves: Manifold[] = [];
+  for (const w of shell.walls) {
+    const ea = w.e[axis];
+    // Walls running along the cut have nothing to join across it.
+    if (Math.abs(ea) < 0.35) continue;
+    const t = w.thickness;
+    const inset = tongueInset(t);
+    const dir = Math.sign(ea);
+    // Where the cut crosses the wall at a depth nn into it, measured along the wall.
+    const crossAt = (nn: number) => (c - w.origin[axis] - w.n[axis] * nn) / ea;
+    const at = (u: number, nn: number) => add(w.origin, add(mul(w.e, u), mul(w.n, nn)));
+    const quad = (n0: number, n1: number, back: number, out: number) =>
+      [at(crossAt(n0) - back * dir, n0), at(crossAt(n0) + out * dir, n0), at(crossAt(n1) + out * dir, n1), at(crossAt(n1) - back * dir, n1)];
+    const fits = [inset - 0.15, t - inset + 0.15].every((nn) => {
+      const u = crossAt(nn);
+      return u - TONGUE - 1 > 0 && u + TONGUE + 1 < w.length;
+    });
+    if (!fits) continue;
+    const prism = (pts: V2[], z0: number, z1: number): [number, number, number][] => pts.flatMap((p) => [[p[0], p[1], z0], [p[0], p[1], z1]] as [number, number, number][]);
+    // The tongue: its full length clear of the bevel, and a sliver at the seam down to the bottom end.
+    const full = quad(inset, t - inset, 0.5, TONGUE);
+    const root = quad(inset, t - inset, 0.5, 0.05);
+    const pts = downAtHi
+      ? [...prism(full, lo, hi - TONGUE), ...prism(root, lo, hi)]
+      : [...prism(full, lo + TONGUE, hi), ...prism(root, lo, hi)];
+    tongues.push(s.keep(mf().Manifold.hull(pts)));
+    // From a little behind the cut: a face on the cut plane itself confuses the split.
+    grooves.push(s.keep(mf().Manifold.hull(prism(quad(inset - 0.15, t - inset + 0.15, 0.3, TONGUE + 0.4), lo - 0.15, hi + 0.15))));
+  }
+  if (!tongues.length) return null;
+  return { tongue: unionSolids(s, tongues), groove: unionSolids(s, grooves) };
+}
+
+/**
+ * Pin holes across a cut plane perpendicular to x (axis 0), y (axis 1) or z (axis 2, across the
+ * width). `where` (given a hole's position across the width) can leave some out.
+ */
+export function addPins(s: Scope, body: Manifold, axis: 0 | 1 | 2, c: number, tally: Tally, where?: (z: number) => boolean): Manifold {
   // Rotate so the cut axis becomes z, slice there, drill, rotate back.
   const rot: [number, number, number] = axis === 0 ? [0, -90, 0] : axis === 1 ? [90, 0, 0] : [0, 0, 0];
   const back: [number, number, number] = axis === 0 ? [0, 90, 0] : axis === 1 ? [-90, 0, 0] : [0, 0, 0];
@@ -281,7 +590,9 @@ export function addPins(s: Scope, body: Manifold, axis: 0 | 1 | 2, c: number, ta
       const p = poly[i];
       const q = poly[(i + 1) % poly.length];
       const l = Math.hypot(q[0] - p[0], q[1] - p[1]);
-      if (i === 0 || run > 35) {
+      // Turned for axes 0 and 1, the width (z) lies along −x or −y.
+      const z = axis === 0 ? -p[0] : axis === 1 ? -p[1] : NaN;
+      if ((i === 0 || run > 35) && (!where || axis === 2 || where(z))) {
         holes.push(s.keep(s.keep(mf().Manifold.cylinder(PIN.depth * 2, PIN.hole / 2, -1, 16)).translate([p[0], p[1], c - PIN.depth])));
         run = 0;
       }

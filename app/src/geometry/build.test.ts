@@ -956,3 +956,59 @@ describe('hardware in the preview', () => {
     expect(Math.min(...zs('rail-screws-r'))).toBeCloseTo(W + ts, 3);
   });
 });
+
+describe('print seams across the profile', () => {
+  const deep = (joint: CaseConfig['print']['joint']): CaseConfig => ({
+    ...structuredClone(DEFAULT_CONFIG), hp: 42, moduleDepth: 40, bottomClearance: 0, lip: 0, sideMargin: 2, cornerRadius: 0,
+    rows: [{ id: 'a', format: '3U', angle: 5, gapBefore: 0 }, { id: 'b', format: '3U', angle: 55, gapBefore: 0 }],
+    rail: 'printed', printedRailStyle: 'tapped', top: 'angle', topAngle: 10, build: 'print',
+    print: { ...DEFAULT_CONFIG.print, wall: 4, side: 5, joint },
+  });
+  const xs = (d: ReturnType<typeof buildDesign>) => d.preview.filter((p) => p.name.startsWith('Case body')).map((p) => {
+    const pts = Array.from({ length: p.mesh.positions.length / 3 }, (_, i) => [p.mesh.positions[i * 3], p.mesh.positions[i * 3 + 1]] as [number, number]);
+    const b = bounds(pts);
+    return [b.minX, b.maxX];
+  });
+
+  it.each([
+    ['finger', 'fingers across each wall'],
+    ['tongue', 'a tongue running up each wall'],
+    ['flange', 'bolted lugs inside the walls'],
+    ['inserts', 'heat-set inserts'],
+  ] as const)('joins them with the chosen joint (%s), not just pins', (joint, words) => {
+    const d = buildDesign(deep(joint));
+    const bodies = d.solidParts.filter((p) => p.name.startsWith('Case body'));
+    expect(bodies).toHaveLength(4);
+    expect(bodies.every((p) => p.fits)).toBe(true);
+    expect(d.notes.find((n) => n.includes('front-to-back'))).toContain(words);
+    if (joint === 'finger' || joint === 'tongue') {
+      // The front sections reach past the seam into the back ones.
+      const x = xs(d);
+      expect(x.some(([a0, a1]) => x.some(([b0, b1]) => a0 < b0 && a1 > b0 + 3 && a1 < b1))).toBe(true);
+    }
+  });
+
+  it.each(['finger', 'tongue', 'flange', 'inserts'] as const)('interlocks the side panels across the seam too (%s)', (joint) => {
+    const d = buildDesign(deep(joint));
+    const pieces = d.preview.filter((p) => p.name.startsWith('Case body')).map((p) => {
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i < p.mesh.positions.length; i += 3) pts.push([p.mesh.positions[i], p.mesh.positions[i + 1], p.mesh.positions[i + 2]]);
+      return pts;
+    });
+    // The back section starts at the seam; the front one's side panel (z below 0) reaches well past it.
+    const seam = Math.min(...pieces[1].map((q) => q[0]));
+    const reach = Math.max(...pieces[0].filter((q) => q[2] < -1).map((q) => q[0]));
+    expect(reach - seam).toBeGreaterThan(6);
+    expect(d.notes.find((n) => n.includes('front-to-back'))).toContain('fingers in the plane of each side panel');
+  });
+
+  it('counts the lugs\' bolts and screws', () => {
+    const plain = buildDesign({ ...deep('flange'), hp: 42 }).bom.find((b) => b.item.startsWith('M3 × 16 mm bolt'))?.qty ?? 0;
+    const across = buildDesign({ ...deep('flange'), print: { ...deep('flange').print, bedY: 300, bedX: 300 } }).bom.find((b) => b.item.startsWith('M3 × 16 mm bolt'))?.qty ?? 0;
+    expect(plain).toBeGreaterThan(across);
+  });
+
+  it('keeps pins alone for the pins joint', () => {
+    expect(buildDesign(deep('pins')).notes.find((n) => n.includes('front-to-back'))).toContain('filament pins');
+  });
+});
