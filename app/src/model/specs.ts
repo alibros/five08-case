@@ -98,6 +98,23 @@ export const M3 = {
 const STOCK_SCREWS = [6, 8, 10, 12, 16, 20, 25, 30];
 
 /** The screw through a side panel `ts` thick into a rail end, e.g. "M5 × 16 mm". */
+/**
+ * The rails as built. Printed rails are as deep as their span needs: 20 mm from 84 HP up (the
+ * depth that keeps an 84 HP rail from sagging under a row of modules), shallower for shorter
+ * cases, since sag grows with the span to the fourth power and falls with the depth cubed, so
+ * a shorter rail can be shallower and just as stiff. Never under 14 mm, which leaves room round the
+ * end inserts (15 mm with the nut channel, which sits deeper). The end inserts sit just below the
+ * middle of the depth.
+ */
+export function railSpec(cfg: { rail: RailTypeId; hp: number; printedRailStyle: PrintedRailStyle }) {
+  const rail = RAILS[cfg.rail];
+  if (cfg.rail !== 'printed') return rail;
+  const min = cfg.printedRailStyle === 'nuts' ? 15 : 14;
+  const height = Math.ceil(Math.max(min, Math.min(rail.height, rail.height * (cfg.hp / 84) ** (4 / 3))) - 1e-6);
+  const endHoleDepth = height >= rail.height ? rail.endHoleDepth : Math.round((height / 2 + (cfg.printedRailStyle === 'nuts' ? 2 : 0.5)) * 2) / 2;
+  return { ...rail, height, endHoleDepth };
+}
+
 export function railEndScrew(rail: RailTypeId, ts: number): string {
   if (rail === 'printed') {
     // Long enough to grip the insert, short enough to stop before the bottom of its pocket.

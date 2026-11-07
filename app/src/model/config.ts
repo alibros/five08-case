@@ -1,6 +1,7 @@
 import type { CutoutType, MaterialLook, PrintedRailStyle, RailTypeId, RowFormatId } from './specs';
 import { LASER_MACHINES } from './specs';
 import type { V2 } from '../geometry/vec';
+import type { WindowPanel, WindowSpec } from '../geometry/windows';
 
 export interface RowConfig {
   id: string;
@@ -165,6 +166,11 @@ export interface CaseConfig {
     side: number;
     joint: PrintJoint;
     corners: 'square' | 'rounded';
+    /**
+     * Windows through the panels, each its own shape, size and bar width (see geometry/windows).
+     * Older designs have `true` for big diamonds in the floor and back.
+     */
+    windows?: boolean | Partial<Record<WindowPanel, WindowSpec>>;
   };
 }
 

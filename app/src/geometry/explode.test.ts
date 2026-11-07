@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, LAYOUT_PRESETS, type CaseConfig } from '../model/config
 import { buildDesign } from './build';
 import { explodeOffset } from './explode';
 import { mf, setManifold } from './manifold';
+import { WINDOW_PRESETS } from './windows';
 
 beforeAll(async () => {
   setManifold(await Module());
@@ -63,7 +64,18 @@ describe('exploded view', () => {
     print: { ...DEFAULT_CONFIG.print, wall: 4, side: 5, joint },
   });
   const deep = (['finger', 'tongue', 'flange', 'inserts', 'pins'] as const).map((joint) => [`42 HP deep tiered print, ${joint}`, deepCase(joint)] as const);
-  it.each([...joints, ...deep])('%s: no parts pass through each other at any point', (_name, cfg) => {
+  // Windows in the floor and back, with each joint, on the deep case and the widest preset (several seams and supports).
+  const windowed = [
+    ...(['finger', 'flange'] as const).map((joint) => [`42 HP deep tiered print, ${joint}, windows`, { ...deepCase(joint), print: { ...deepCase(joint).print, windows: true } }] as const),
+    ...(['finger', 'tongue'] as const).map((joint) => {
+      const base = LAYOUT_PRESETS.find((p) => p.id === 'stepped9u')!.apply(structuredClone(DEFAULT_CONFIG));
+      return [`stepped9u print, ${joint}, windows`, { ...base, build: 'print' as const, print: { ...base.print, joint, windows: true } }] as const;
+    }),
+    // Every panel windowed, on a case also cut front to back.
+    ...(['finger', 'inserts'] as const).map((joint) => [`42 HP deep tiered print, ${joint}, lightest windows`,
+      { ...deepCase(joint), print: { ...deepCase(joint).print, windows: WINDOW_PRESETS[2].specs } }] as const),
+  ];
+  it.each([...joints, ...deep, ...windowed])('%s: no parts pass through each other at any point', (_name, cfg) => {
     expect(clashes(cfg, STEPS)).toEqual([]);
   }, 30000);
 

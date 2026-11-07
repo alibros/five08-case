@@ -2,7 +2,7 @@
 // Every polygon here is clockwise, so an edge's outward normal is (-e.y, e.x).
 
 import type { BusPlace, CaseConfig, Fix, PsuAlign, SupplyPlace } from '../model/config';
-import { HP_MM, MAX_ROW_ANGLE, RAILS, ROW_FORMATS, holeOffset, type RowFormat } from '../model/specs';
+import { HP_MM, MAX_ROW_ANGLE, ROW_FORMATS, holeOffset, railSpec, type RowFormat } from '../model/specs';
 import { CABLE_ROOM, depthFor } from '../model/modulargrid';
 import {
   add, bounds, clipX, convexHull, cross, dot, frameRect, intersectLines, length, mul, normalize, pointInPolygon, rad, sub, type V2,
@@ -197,7 +197,7 @@ const PRIORITY: Record<WallRole, number> = { floor: 5, back: 4, front: 3, lid: 3
 export const outwardNormal = (e: V2): V2 => [-e[1], e[0]];
 
 export function layoutRows(cfg: CaseConfig): RowGeom[] {
-  const rail = RAILS[cfg.rail];
+  const rail = railSpec(cfg);
   let p: V2 = [0, 0];
   return cfg.rows.map((r, index) => {
     const format = ROW_FORMATS[r.format];
@@ -480,7 +480,7 @@ export function computeProfile(
   });
   const last = rows[rows.length - 1];
   let top = last.end;
-  const cap = add(last.end, mul(last.inward, Math.max(last.depth + busBehind(cfg), RAILS[cfg.rail].height)));
+  const cap = add(last.end, mul(last.inward, Math.max(last.depth + busBehind(cfg), railSpec(cfg).height)));
   const caseTop = cfg.lid.enabled ? null : topAngle(cfg);
   if (caseTop !== null) {
     // No lid, but a flat or angled top: a straight cap from the top of the last row to the

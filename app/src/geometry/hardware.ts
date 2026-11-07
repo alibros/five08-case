@@ -44,7 +44,7 @@ const holeZs = (W: number, hp: number) => Array.from({ length: hp }, (_, k) => (
  * A rail in its own frame: x across its face (centred on the hole line), y down into the case from
  * the panel surface, z along its length. The shapes are typical of each kind, inside its envelope.
  */
-export function railParts(s: Scope, rail: RailTypeId, style: PrintedRailStyle, W: number, hp: number): HardwarePart[] {
+export function railParts(s: Scope, rail: RailTypeId, style: PrintedRailStyle, W: number, hp: number, depth = 20): HardwarePart[] {
   const zs = holeZs(W, hp);
   if (rail === 'vector') {
     // Aluminium extrusion: a slot in the face over a channel for the threaded strip, a web with the
@@ -69,7 +69,7 @@ export function railParts(s: Scope, rail: RailTypeId, style: PrintedRailStyle, W
     return [{ m: minus(s, extrude(s, section, W), holes), color: COL.alu, finish: 'anodised', edges: true }];
   }
   // Printed: a T-slot for square nuts, or pilot holes for self-tapping screws.
-  const body = rect(s, -5, 0, 5, 20);
+  const body = rect(s, -5, 0, 5, depth);
   if (style === 'nuts') {
     const section = s.keep(body.subtract(union(s, [rect(s, -1.75, -0.1, 1.75, 1.8), rect(s, -2.9, 1.8, 2.9, 4.6)])));
     return [{ m: extrude(s, section, W), color: '#9a9da2', finish: 'plastic', edges: true, paint: true }];

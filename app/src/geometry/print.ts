@@ -2,7 +2,7 @@
 import type { CrossSection, Manifold } from 'manifold-3d';
 import * as THREE from 'three';
 import type { CaseConfig } from '../model/config';
-import { FINGER, HP_MM, M3, MODULE_HOLE_X, PIN, RAILS, TONGUE, TONGUE_MIN_WALL, tongueInset } from '../model/specs';
+import { FINGER, HP_MM, M3, MODULE_HOLE_X, PIN, RAILS, TONGUE, TONGUE_MIN_WALL, railSpec, tongueInset } from '../model/specs';
 import { customSeams, planSeams, seamPieces } from './flatten';
 import { diagonalLayout, PLATE_EDGE, PLATE_GAP } from '../export/plates';
 import { backWallBusy } from './supports';
@@ -38,6 +38,7 @@ export function printBody(s: Scope, sp: ShellParts, shell: Shell, W: number, ts:
 export function splitForPrinter(
   s: Scope, body: Manifold, shell: Shell, keepout: V2[][], cfg: CaseConfig, notes: string[], label: string, tally: Tally,
   avoid: V2[] = [], avoidZ: [number, number][] = [], report?: { ignored: boolean; axes?: Set<number> },
+  windows?: (cutsZ: number[], xy: { axis: 0 | 1; cuts: number[] } | null) => Manifold | null,
 ): Manifold[] {
   const tongue = cfg.print.joint === 'tongue' && cfg.print.wall >= TONGUE_MIN_WALL;
   const bed = [cfg.print.bedX, cfg.print.bedY, cfg.print.bedZ].map((v) => v - 4);
@@ -129,17 +130,16 @@ export function splitForPrinter(
   const sideT = cfg.print.side;
   let cutXY = false;
   const usedXY = new Set<string>();
-  const splitXY = (p: Manifold): Manifold[] => {
-    const pb = p.boundingBox();
+  // Where a section too big for the bed is cut across the profile: along whichever axis takes
+  // fewest pieces, evenly, each cut slid (as far as the bed allows) 10 mm clear of the rail screws.
+  // The same for every section, since they share the profile.
+  const planXY = (pb: { min: number[]; max: number[] }): { axis: 0 | 1; cuts: number[]; n: number } | null => {
     const size = [pb.max[0] - pb.min[0], pb.max[1] - pb.min[1]];
-    if (fitsXY(size[0], size[1])) return [p];
-    cutXY = true;
+    if (fitsXY(size[0], size[1])) return null;
     const opts = [[0, 1], [1, 0]].map(([i, j]) => ({ n: [ceil(size[0] / (bed[i] - reach)), ceil(size[1] / (bed[j] - reach))], len: [bed[i] - reach, bed[j] - reach] }));
     const pick = opts.reduce((a, b) => (a.n[0] * a.n[1] <= b.n[0] * b.n[1] ? a : b));
     const axis = (pick.n[0] > 1 ? 0 : 1) as 0 | 1;
     const n = pick.n[axis];
-    report?.axes?.add(axis);
-    // Slide each cut (as far as the bed allows) to keep it 10 mm clear of the rail screws.
     const slack = Math.max(0, Math.min(20, (pick.len[axis] - size[axis] / n) / 2));
     const cuts = evenCuts(pb.min[axis], pb.max[axis], n).map((c) => {
       let best = c;
@@ -155,6 +155,18 @@ export function splitForPrinter(
       }
       return best;
     });
+    return { axis, cuts, n };
+  };
+  // Windows go in once the seams are known, so they keep clear of the joints.
+  const win = windows?.(cutsZ, planXY(bb));
+  if (win) pieces = pieces.map((p) => s.keep(p.subtract(win)));
+  const splitXY = (p: Manifold): Manifold[] => {
+    const plan = planXY(p.boundingBox());
+    if (!plan) return [p];
+    const pb = p.boundingBox();
+    cutXY = true;
+    const { axis, cuts } = plan;
+    report?.axes?.add(axis);
     // The stretch across the width the joint runs (clear of the side panels and the across-width
     // joints), and which end is down as the piece prints (the right-hand end prints upside down).
     const leftEnd = pb.min[2] < bb.min[2] + 0.5;
@@ -690,7 +702,7 @@ export function railLengthOnBed(a: number, b: number, w: number): number {
  * x along the rail, y across its 10 mm face, z up with the module side on top.
  */
 export function printedRailSegments(s: Scope, cfg: CaseConfig, W: number): Manifold[] {
-  const spec = RAILS.printed;
+  const spec = railSpec(cfg);
   const w = spec.width;
   const h = spec.height;
   const M = mf().Manifold;

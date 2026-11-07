@@ -8,6 +8,7 @@ import {
   type CutoutType, type RailTypeId, type RowFormatId,
 } from '../model/specs';
 import { More, NumberField, NumInput, OptionCards, Section, Segmented, SelectField, Toggle } from './fields';
+import { MIN_BAR, minBarFor, SIDE_SHAPES, WALL_SHAPES, WINDOW_PANELS, WINDOW_PRESETS, windowSpecs, type WindowPanel, type WindowShape, type WindowSpec } from '../geometry/windows';
 import { JointIcons } from './icons';
 import { PresetCards } from './PresetCards';
 import { applyRack, parseRackPage, rackId, rackPower } from '../model/modulargrid';
@@ -156,13 +157,15 @@ export function Controls({ cfg, set, brush, setBrush }: Props & {
         )}
       </Section>
 
-      <Section title="Side panels" defaultOpen={false} badge={cfg.lip ? `${cfg.lip} mm lip` : ''}>
+      <Section title="Side panels" defaultOpen={false} badge={[cfg.lip && `${cfg.lip} mm lip`, !laser && !cfg.sideMargin && 'flush'].filter(Boolean).join(' · ')}>
         <NumberField label="Side lip" value={cfg.lip} onChange={(v) => patch('lip', v)} min={0} max={40} slider hint="How far the side panels stand above the module panels" />
         {flushFingers ? (
           <p className="hint">Flush finger joints keep the side panels level with the walls, so there's no side margin or corner radius.</p>
         ) : (
           <>
-            <NumberField label="Side margin" value={cfg.sideMargin} onChange={(v) => patch('sideMargin', v)} min={2} max={30} slider hint="Side panel material around the walls" />
+            {/* Laser side panels need a margin round the walls' tabs; a printed body is one piece, so it can be flush. */}
+            <NumberField label="Side margin" value={cfg.sideMargin} onChange={(v) => patch('sideMargin', v)} min={laser ? 2 : 0} max={30} slider
+              hint={laser ? 'Side panel material around the walls' : 'How far the side panels stand out past the walls: 0 is flush'} />
             <NumberField label="Corner radius" value={cfg.cornerRadius} onChange={(v) => patch('cornerRadius', v)} min={0} max={20} slider
               hint={rounded ? 'Rounds the side panel corners that are not bends' : 'Rounds the side panel corners'} />
           </>
@@ -281,6 +284,7 @@ export function Controls({ cfg, set, brush, setBrush }: Props & {
               ]}
             />
             <p className="hint">{PRINT_JOINT_HINTS[cfg.print.joint]}</p>
+            <Windows cfg={cfg} set={set} />
             <More label="Bed and wall sizes">
               <div className="grid3">
                 <NumberField label="X" value={cfg.print.bedX} onChange={(bedX) => sub('print', { bedX, printer: 'custom' })} min={80} />
@@ -588,6 +592,57 @@ const SEAM_OPTIONS: { value: SeamPlace; label: string }[] = [
  * Where seams go across the width when a wall (laser) or the body (print) is longer than the sheet
  * or bed: a choice of placements, or the user's own positions from the left inside face.
  */
+const SHAPE_LABELS: Record<WindowShape, string> = { none: 'None', diamond: 'Diamonds', slot: 'Slots', hex: 'Honeycomb', circle: 'Circles' };
+
+/**
+ * Windows through a printed case's panels: a preset, or each panel's own shape, size and bar.
+ * Upright panels (floor, back, front, top) only offer shapes that print without support.
+ */
+function Windows({ cfg, set }: { cfg: CaseConfig; set: (fn: (c: CaseConfig) => CaseConfig) => void }) {
+  const specs = windowSpecs(cfg);
+  const setSpecs = (next: Partial<Record<WindowPanel, WindowSpec>>) => set((c) => ({ ...c, print: { ...c.print, windows: next } }));
+  const same = (a: Partial<Record<WindowPanel, WindowSpec>>, b: Partial<Record<WindowPanel, WindowSpec>>) => JSON.stringify(a) === JSON.stringify(b);
+  const preset = WINDOW_PRESETS.find((x) => same(x.specs, specs));
+  const count = Object.keys(specs).length;
+  return (
+    <div className="windows">
+      <div className="field-label">Windows</div>
+      <div className="chip-row">
+        {WINDOW_PRESETS.map((x) => (
+          <button key={x.id} className={`chip ${preset?.id === x.id ? 'on' : ''}`} title={x.hint} onClick={() => setSpecs(x.specs)}>{x.label}</button>
+        ))}
+        {!preset && <span className="chip on" aria-disabled>Custom</span>}
+      </div>
+      <p className="hint">{preset ? `${preset.hint}.` : `${count} panel${count === 1 ? '' : 's'} windowed.`} Windows keep a solid border and bars, stay clear of seams, rails and fixings, and upright panels only get shapes that print without support. Bigger windows print faster; small ones save more plastic.</p>
+      <More label="Each panel">
+        {WINDOW_PANELS.map((pnl) => {
+          const spec = specs[pnl.id];
+          const shapes = pnl.side ? SIDE_SHAPES : WALL_SHAPES;
+          const change = (patch: Partial<WindowSpec>) => {
+            const base: WindowSpec = spec ?? { shape: pnl.side ? 'hex' : 'diamond', size: pnl.side ? 26 : 40, bar: 6 };
+            const next = { ...base, ...patch };
+            const all = { ...specs };
+            if (next.shape === 'none') delete all[pnl.id];
+            else all[pnl.id] = next;
+            setSpecs(all);
+          };
+          return (
+            <div key={pnl.id} className="window-panel">
+              <SelectField label={pnl.label} value={spec?.shape ?? 'none'} options={shapes.map((v) => ({ value: v, label: SHAPE_LABELS[v] }))} onChange={(shape) => change({ shape })} />
+              {spec && (
+                <div className="grid2">
+                  <NumberField label="Size" value={spec.size} min={8} max={80} onChange={(size) => change({ size })} hint={spec.shape === 'slot' ? 'Slot width (they are three times as long)' : 'Across each window'} />
+                  <NumberField label="Bars" value={spec.bar} min={MIN_BAR} max={20} onChange={(bar) => change({ bar })} hint={`Solid plastic between windows; at least ${minBarFor(spec)} mm for windows this size`} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </More>
+    </div>
+  );
+}
+
 function Seams({ cfg, set }: { cfg: CaseConfig; set: (fn: (c: CaseConfig) => CaseConfig) => void }) {
   const W = cfg.hp * 5.08 + cfg.widthClearance;
   const seams = (change: Partial<CaseConfig['seams']>) => set((c) => ({ ...c, seams: { ...c.seams, ...change } }));

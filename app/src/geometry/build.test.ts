@@ -1012,3 +1012,171 @@ describe('print seams across the profile', () => {
     expect(buildDesign(deep('pins')).notes.find((n) => n.includes('front-to-back'))).toContain('filament pins');
   });
 });
+
+describe('flush side panels', () => {
+  it('lets a printed body have no side margin, with the walls flush to the side panels', async () => {
+    const { computeProfile } = await import('./profile');
+    const { wallBand } = await import('./panels');
+    const { Scope, polygon } = await import('./manifold');
+    const cfg: CaseConfig = { ...structuredClone(DEFAULT_CONFIG), build: 'print', sideMargin: 0, cornerRadius: 0, lip: 0 };
+    const p = computeProfile(cfg, cfg.print.wall, { margin: 0, cornerFingers: false, bendRadius: 0 });
+    const s = new Scope();
+    const outline = polygon(s, p.case.outline);
+    const box = s.keep(wallBand(s, p.case).add(polygon(s, p.case.envelope)));
+    // Nothing of the side panel stands past the walls (only slivers where a wall's square end is
+    // trimmed short of a sloping face, filled flush to the face; a 2 mm lip would be over 1000 mm²),
+    // and no wall pokes past the side panel.
+    expect(s.keep(outline.subtract(box)).area()).toBeLessThan(20);
+    expect(s.keep(box.subtract(outline)).area()).toBeLessThan(0.5);
+    s.dispose();
+    const flush = buildDesign(cfg);
+    const lipped = buildDesign({ ...cfg, sideMargin: 2 });
+    expect(flush.warnings).toEqual([]);
+    expect(flush.stats.depth).toBeCloseTo(lipped.stats.depth - 4, 0);
+  });
+
+  it('keeps a laser case at least 2 mm round the walls', () => {
+    const cfg: CaseConfig = { ...structuredClone(DEFAULT_CONFIG), build: 'laser', sideMargin: 0 };
+    expect(buildDesign(cfg).stats.depth).toBeCloseTo(buildDesign({ ...cfg, sideMargin: 2 }).stats.depth, 1);
+  });
+});
+
+describe('lighter prints', () => {
+  const deep = (): CaseConfig => ({
+    ...structuredClone(DEFAULT_CONFIG), hp: 42, moduleDepth: 45, bottomClearance: 8, lip: 0, sideMargin: 0, cornerRadius: 0, top: 'rows',
+    rows: [{ id: 'a', format: '3U', angle: 18, gapBefore: 0 }, { id: 'b', format: '3U', angle: 62, gapBefore: 0 }],
+    rail: 'printed', printedRailStyle: 'tapped', build: 'print', cutouts: [{ id: 'dc', type: 'dc', place: 'back', x: 30, w: 8, h: 8 }],
+    print: { ...DEFAULT_CONFIG.print, wall: 2.7, side: 3, joint: 'finger' },
+  });
+
+  it('windows the floor and back: less plastic, the same parts, a note', () => {
+    const plain = buildDesign(deep());
+    const lit = buildDesign({ ...deep(), print: { ...deep().print, windows: true } });
+    const vol = (d: ReturnType<typeof buildDesign>) => d.solidParts.filter((p) => p.group !== 'rail').reduce((a, p) => a + p.volume, 0);
+    expect(vol(lit)).toBeLessThan(vol(plain) * 0.95);
+    expect(lit.solidParts.map((p) => p.name)).toEqual(plain.solidParts.map((p) => p.name));
+    expect(lit.solidParts.every((p) => p.fits)).toBe(true);
+    expect(lit.warnings).toEqual([]);
+    expect(lit.notes.some((n) => n.startsWith('Windows in the floor and back'))).toBe(true);
+    // The fingers at the seam are all there: the body sections are the same height either way.
+    expect(lit.solidParts.map((p) => p.size[2].toFixed(1))).toEqual(plain.solidParts.map((p) => p.size[2].toFixed(1)));
+  });
+
+  it('keeps windows out of the way of the back connectors', async () => {
+    const { wallWindows } = await import('./windows');
+    const { computeProfile } = await import('./profile');
+    const { Scope } = await import('./manifold');
+    const cfg = deep();
+    const p = computeProfile(cfg, 2.7, { margin: 0, cornerFingers: false, bendRadius: 0 });
+    const back = p.case.walls.find((w) => w.role === 'back')!;
+    const s = new Scope();
+    const spec = { shape: 'diamond' as const, size: 52, bar: 6 };
+    const all = wallWindows(s, back, p.internalWidth, spec, [])!;
+    const kept = wallWindows(s, back, p.internalWidth, spec, [], [], [[0, 60, 0, back.length]])!;
+    expect(kept.cutter.volume()).toBeLessThan(all.cutter.volume());
+    // Nothing of the kept windows in the first 60 mm across the width.
+    expect(kept.cutter.boundingBox().min[2]).toBeGreaterThanOrEqual(60 - 1e-6);
+    s.dispose();
+  });
+
+  it('makes printed rails only as deep as their span needs', async () => {
+    const { railSpec } = await import('../model/specs');
+    expect(railSpec({ rail: 'printed', hp: 42, printedRailStyle: 'tapped' }).height).toBe(14);
+    expect(railSpec({ rail: 'printed', hp: 42, printedRailStyle: 'nuts' }).height).toBe(15);
+    expect(railSpec({ rail: 'printed', hp: 84, printedRailStyle: 'tapped' }).height).toBe(20);
+    expect(railSpec({ rail: 'printed', hp: 168, printedRailStyle: 'tapped' }).height).toBe(20);
+    // Never sags more than a 20 mm rail at 84 HP: sag goes with span⁴ / depth³.
+    for (let hp = 10; hp <= 84; hp += 2) {
+      const h = railSpec({ rail: 'printed', hp, printedRailStyle: 'tapped' }).height;
+      expect((hp / 84) ** 4 / (h / 20) ** 3, `${hp} HP`).toBeLessThanOrEqual(1.0001);
+    }
+  });
+
+  it.each(['tapped', 'nuts'] as const)('keeps a shallow rail solid round its end inserts (%s)', async (style) => {
+    const { printedRailSegments } = await import('./print');
+    const { railSpec } = await import('../model/specs');
+    const { Scope } = await import('./manifold');
+    const cfg = { ...deep(), printedRailStyle: style };
+    const s = new Scope();
+    const [seg] = printedRailSegments(s, cfg, cfg.hp * HP_MM + cfg.widthClearance);
+    const h = railSpec(cfg).height;
+    const b = seg.boundingBox();
+    expect(b.max[2] - b.min[2]).toBeCloseTo(h, 3);
+    // The underside is whole: no insert pocket breaks through it.
+    const W = b.max[0] - b.min[0];
+    expect(seg.slice(0.3).area()).toBeCloseTo(W * 10, 0);
+    s.dispose();
+  });
+});
+
+describe('windows', () => {
+  const deep = (windows: CaseConfig['print']['windows']): CaseConfig => ({
+    ...structuredClone(DEFAULT_CONFIG), hp: 42, moduleDepth: 45, bottomClearance: 8, lip: 0, sideMargin: 0, cornerRadius: 0, top: 'rows',
+    rows: [{ id: 'a', format: '3U', angle: 18, gapBefore: 0 }, { id: 'b', format: '3U', angle: 62, gapBefore: 0 }],
+    rail: 'printed', printedRailStyle: 'tapped', build: 'print', handles: { ...DEFAULT_CONFIG.handles, style: 'cutout' },
+    print: { ...DEFAULT_CONFIG.print, wall: 2.7, side: 3, joint: 'finger', windows },
+  });
+  const body = (d: ReturnType<typeof buildDesign>) => d.solidParts.filter((p) => p.group !== 'rail').reduce((a, p) => a + p.volume, 0);
+
+  it('opens older designs with windows on as the balanced preset', async () => {
+    const { windowSpecs, WINDOW_PRESETS } = await import('./windows');
+    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: true } })).toEqual(WINDOW_PRESETS[1].specs);
+    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: false } })).toEqual({});
+    // Shapes an upright panel can't print are ignored there.
+    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: { back: { shape: 'circle', size: 20, bar: 5 } } } })).toEqual({});
+  });
+
+  it('puts windows in every panel with the lightest preset, each one lighter', async () => {
+    const { WINDOW_PRESETS } = await import('./windows');
+    const none = buildDesign(deep({}));
+    const balanced = buildDesign(deep(WINDOW_PRESETS[1].specs));
+    const lightest = buildDesign(deep(WINDOW_PRESETS[2].specs));
+    expect(body(balanced)).toBeLessThan(body(none));
+    expect(body(lightest)).toBeLessThan(body(balanced));
+    expect(lightest.notes.some((n) => n.startsWith('No room'))).toBe(false);
+    expect(lightest.notes.find((n) => n.startsWith('Windows in'))).toContain('front, top, left side and right side');
+    for (const d of [balanced, lightest]) {
+      expect(d.warnings).toEqual([]);
+      expect(d.solidParts.every((p) => p.fits)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['diamond', 'hex'], ['slot', 'circle'], ['diamond', 'slot'], ['slot', 'diamond'],
+  ] as const)('builds %s walls with %s sides, every part whole', (wall, side) => {
+    const w = { shape: wall, size: wall === 'slot' ? 10 : 30, bar: 6 };
+    const sd = { shape: side, size: side === 'slot' ? 12 : 26, bar: 6 };
+    const d = buildDesign(deep({ floor: w, back: w, front: { ...w, shape: 'slot', size: 10 }, cap: { ...w, shape: 'slot', size: 10 }, left: sd, right: sd }));
+    expect(body(d)).toBeLessThan(body(buildDesign(deep({}))));
+    expect(d.warnings).toEqual([]);
+    expect(d.solidParts.map((p) => p.name)).toEqual(['Case body 1 of 2', 'Case body 2 of 2', 'Rail']);
+  });
+
+  it.each([
+    ['diamond', 50, 4, 5], ['slot', 20, 4, 5], ['hex', 40, 4, 4],
+  ] as const)('wants stiffer bars between big %s windows (%i mm, %i mm bars)', async (shape, size, bar, want) => {
+    const { applyPatch } = await import('../model/config');
+    const panel = shape === 'hex' ? 'left' : 'back';
+    const cfg = deep({ [panel]: { shape, size, bar } });
+    const w = buildDesign(cfg).warnings.find((x) => x.key === `windows:bars:${panel}`);
+    if (want <= bar) {
+      expect(w).toBeUndefined();
+      return;
+    }
+    expect(w?.fix?.label).toBe(`Use ${want} mm bars`);
+    expect(buildDesign(applyPatch(cfg, w!.fix!.patch)).warnings.filter((x) => x.key.startsWith('windows:'))).toEqual([]);
+  });
+
+  it('gives upright panels only shapes that print without support (no edge flatter than 45°)', async () => {
+    const { windowShape } = await import('./windows');
+    for (const shape of ['diamond', 'slot'] as const) {
+      const c = windowShape(shape, 0, 0, 20);
+      c.forEach((p, i) => {
+        const q = c[(i + 1) % c.length];
+        // y is up as the panel prints.
+        const dx = Math.abs(q[0] - p[0]), dy = Math.abs(q[1] - p[1]);
+        expect(dy + 1e-9, `${shape} edge ${i}`).toBeGreaterThanOrEqual(dx);
+      });
+    }
+  });
+});

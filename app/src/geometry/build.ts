@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { flipSheets, nest, type Sheet } from '../export/laser';
 import { applyPatch, type CaseConfig, type Fix } from '../model/config';
 import { baseSwatch, colourKind, RAILS_PAINT, swatchName, swatchOf, type Swatch } from '../model/colours';
-import { BUS_PRESETS, CONNECTORS, HP_MM, LASER_MATERIALS, connectorName, maxSpan, M3, PIN, PSU_PRESETS, RAILS, SHEET_EDGE, TONGUE_MIN_WALL, railEndScrew, stockRailsFit } from '../model/specs';
+import { BUS_PRESETS, CONNECTORS, HP_MM, LASER_MATERIALS, connectorName, maxSpan, M3, PIN, PSU_PRESETS, RAILS, SHEET_EDGE, TONGUE_MIN_WALL, railEndScrew, railSpec, stockRailsFit } from '../model/specs';
 import { clipLines, labelSpot, findSpot, splitToFit } from './flatten';
 import { Scope, circle, contours, meshData, mf, polygon, rect, union, unionSolids } from './manifold';
 import {
@@ -14,6 +14,7 @@ import {
 } from './panels';
 import type { ExplodeMove } from './explode';
 import { orientForPrint, printBody, printedRailSegments, railJoints, SCARF, splitForPrinter } from './print';
+import { maxOpen, minBarFor, sideWindows, WINDOW_BORDER, WINDOW_PANELS, wallWindows, windowSpecs, type WindowPanel } from './windows';
 import { planRibs } from './supports';
 import { Engraver, mergeArt, partEngrave } from './engrave/engraver';
 import { artOnPiece, applyAffine, wallAxes, type CompiledPanel, type FaceArtFlat } from './engrave/place';
@@ -26,7 +27,7 @@ import {
 import type {
   BomLine, Design, Estimates, FlatPart, PartEngrave, PartGroup, PreviewItem, ShellParts, SolidPart, StripFlat, Tally, Warning,
 } from './types';
-import { add, bounds, frameRect, mul, normalize, polygonGap, sub, type V2 } from './vec';
+import { add, bounds, dot, frameRect, mul, normalize, polygonGap, sub, type V2 } from './vec';
 
 export type { BomLine, Design, FlatPart, PartGroup, PreviewItem, SolidPart } from './types';
 
@@ -316,11 +317,14 @@ const ROLE_NAMES: Record<string, string> = {
 };
 
 /** The side profile for a config, with the joint settings the builder uses. */
+/** Side panel beyond the walls: laser panels keep at least 2 mm round the walls' tabs; a printed body can be flush. */
+export const sideMarginOf = (cfg: CaseConfig) => (cfg.build === 'laser' ? Math.max(2, cfg.sideMargin) : Math.max(0, cfg.sideMargin));
+
 function profileOf(cfg: CaseConfig): CaseProfile {
   const laser = cfg.build === 'laser';
   const hinges = laser && cfg.laser.corners === 'hinge';
   return computeProfile(cfg, laser ? cfg.laser.thickness : cfg.print.wall, {
-    margin: laser && cfg.laser.joint === 'finger' ? 0 : cfg.sideMargin,
+    margin: laser && cfg.laser.joint === 'finger' ? 0 : sideMarginOf(cfg),
     cornerFingers: laser && cfg.laser.corners === 'finger',
     bendRadius: hinges || (!laser && cfg.print.corners === 'rounded') ? cfg.bendRadius : 0,
   });
@@ -532,7 +536,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
     // How much a slot falls short of the web it should keep to the rail-end holes and the
     // outline. The outline web can't beat the side margin; flush finger notches open onto the
     // edge on purpose, so only their inner corners need to stay clear of an angled edge.
-    const edgeWeb = fingers ? ts - 0.5 : Math.min(WEB, cfg.sideMargin - 0.5);
+    const edgeWeb = fingers ? ts - 0.5 : Math.min(WEB, sideMarginOf(cfg) - 0.5);
     const slotCheck = (w: WallPiece): SlotCheck => (a, b) => {
       const slot = wallSection(w, a, b);
       const probe = fingers ? [slot[0], slot[1]] : slot;
@@ -1025,7 +1029,102 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
       // Which axes the body is cut along: pieces only move apart along those in the exploded view,
       // since the joints interlock across the others.
       const cutAxes = new Set<number>([2]);
-      const pieces = splitForPrinter(s, body, shell, keep, cfg, notes, `${prefix.toLowerCase()} body`, tally, avoid, avoidZ, Object.assign(seamReport, { axes: cutAxes }));
+      // Windows, panel by panel, clear of the seams' joints (both ways), the supports, the back
+      // connectors, anything standing on the floor, and on the side panels the walls, rails,
+      // screws and holes.
+      const specs = group === 'case' ? windowSpecs(cfg) : {};
+      const windowed: string[] = [];
+      const windows = Object.keys(specs).length ? (cutsZ: number[], xy: { axis: 0 | 1; cuts: number[] } | null) => {
+        const margin = 20;
+        const keepU: [number, number][] = [
+          ...cutsZ.map((c): [number, number] => [c - margin, c + margin]),
+          ...ribs.map((rb): [number, number] => [rb.z - ribT / 2 - 8, rb.z + ribT / 2 + 8]),
+        ];
+        const cutters: Manifold[] = [];
+        const opened: Partial<Record<WindowPanel, number[]>> = {};
+        const record = (panel: WindowPanel, open: number) => (opened[panel] ??= []).push(open);
+        for (const w of shell.walls) {
+          const panel = w.role as WindowPanel;
+          const spec = specs[panel];
+          if (!spec || (panel === 'back' && cfg.vents)) continue;
+          // Seams across the profile: where each crosses this wall, along it.
+          const keepV: [number, number][] = [];
+          let lengthwise = false;
+          for (const c of xy?.cuts ?? []) {
+            const a = xy!.axis;
+            if (Math.abs(w.e[a]) < 0.05) {
+              if (Math.abs(w.origin[a] + w.n[a] * w.thickness / 2 - c) < w.thickness + margin) lengthwise = true;
+              continue;
+            }
+            const vs = [0, w.thickness].map((nn) => (c - w.origin[a] - w.n[a] * nn) / w.e[a]);
+            keepV.push([Math.min(...vs) - margin, Math.max(...vs) + margin]);
+          }
+          if (lengthwise) continue;
+          const along = (q: V2) => dot(sub(q, w.origin), w.e);
+          const keepUV: [number, number, number, number][] = panel === 'back'
+            ? cfg.cutouts.filter((c) => c.place === 'back').map((c) => {
+              const { hw, hh } = cutoutExtent(c);
+              return [c.x - hw - 6, c.x + hw + 6, w.length / 2 - hh - 6, w.length / 2 + hh + 6];
+            })
+            // Power parts on the floor keep solid floor under them for their screws.
+            : panel === 'floor' ? profile.power.map((pw) => {
+              const vs = pw.box.map(along);
+              return [pw.z[0] - 6, pw.z[1] + 6, Math.min(...vs) - 6, Math.max(...vs) + 6];
+            }) : [];
+          const got = wallWindows(s, w, W, spec, keepU, keepV, keepUV);
+          if (got) {
+            cutters.push(got.cutter);
+            record(panel, got.open);
+          }
+        }
+        const sideArea = polygon(s, shell.outline).area();
+        const inside = s.keep(polygon(s, shell.envelope).offset(-WINDOW_BORDER, 'Miter'));
+        const rails = railSections.map((sec) => s.keep(polygon(s, sec).offset(6, 'Miter')));
+        for (const which of ['left', 'right'] as const) {
+          const spec = specs[which];
+          if (!spec) continue;
+          const panelCs = sp.panels.find((x) => x.which === which || x.which === 'both')!.cs;
+          let allowed = s.keep(s.keep(panelCs.offset(-8, 'Miter')).intersect(inside));
+          if (rails.length) allowed = s.keep(allowed.subtract(union(s, rails)));
+          const [z0, z1] = which === 'left' ? [-ts - 1, 0.5] : [W - 0.5, W + ts + 1];
+          const keep = (xy?.cuts ?? []).map((c) => ({ axis: xy!.axis, lo: c - margin, hi: c + margin }));
+          const got = sideWindows(s, allowed, sideArea, spec, z0, z1, keep);
+          if (got) {
+            cutters.push(got.cutter);
+            record(which, got.open);
+          }
+        }
+        // A panel opened up too far flexes: offer wider bars.
+        for (const pnl of WINDOW_PANELS) {
+          const opens = opened[pnl.id];
+          if (!opens) {
+            if (specs[pnl.id]) notes.push(`No room for windows in the ${pnl.label.toLowerCase()} at that size: try smaller windows.`);
+            continue;
+          }
+          windowed.push(pnl.label.toLowerCase());
+          const open = Math.max(...opens);
+          const spec = specs[pnl.id]!;
+          const minBar = minBarFor(spec);
+          if (spec.bar < minBar) {
+            warnings.push({
+              key: `windows:bars:${pnl.id}`,
+              text: `The bars between the ${pnl.label.toLowerCase()}'s ${spec.size} mm windows are only ${spec.bar} mm: long, thin bars flex. Windows that size want bars of at least ${minBar} mm.`,
+              fix: { label: `Use ${minBar} mm bars`, patch: { print: { ...cfg.print, windows: { ...specs, [pnl.id]: { ...spec, bar: minBar } } } } },
+            });
+          } else if (open > maxOpen(spec.shape)) {
+            warnings.push({
+              key: `windows:open:${pnl.id}`,
+              text: `The ${pnl.label.toLowerCase()} is ${Math.round(open * 100)}% open: windows that big with ${spec.bar} mm bars leave it floppy. Keep ${spec.shape === 'slot' ? 'slotted panels' : 'panels'} under ${Math.round(maxOpen(spec.shape) * 100)}% open${spec.shape === 'slot' ? ' (slots have no diagonal bars to brace them)' : ''}.`,
+              fix: { label: `Use ${spec.bar + 3} mm bars`, patch: { print: { ...cfg.print, windows: { ...specs, [pnl.id]: { ...spec, bar: spec.bar + 3 } } } } },
+            });
+          }
+        }
+        return cutters.length ? unionSolids(s, cutters) : null;
+      } : undefined;
+      const pieces = splitForPrinter(s, body, shell, keep, cfg, notes, `${prefix.toLowerCase()} body`, tally, avoid, avoidZ, Object.assign(seamReport, { axes: cutAxes }), windows);
+      if (windowed.length) {
+        notes.push(`Windows in the ${windowed.join(', ').replace(/, ([^,]*)$/, ' and $1')}: each panel keeps a solid border and bars between windows, clear of the seams, rails and fixings. Upright panels' windows slope at 45° or steeper, so nothing needs support.`);
+      }
       const bb = body.boundingBox();
       // The right-hand end prints upside down so its side panel sits on the bed.
       const isRightEnd = (p: Manifold) => {
@@ -1056,7 +1155,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
   const railColor = cfg.rail === 'printed' ? COLORS.railPrinted : COLORS.rail;
   const railCount = profile.rows.length * 2;
   // The rails as they look (extrusion, strip, holes), built once in a rail's own frame and placed on each.
-  const railModel = check ? [] : railParts(s, cfg.rail, cfg.printedRailStyle, W, cfg.hp);
+  const railModel = check ? [] : railParts(s, cfg.rail, cfg.printedRailStyle, W, cfg.hp, railSpec(cfg).height);
   profile.rows.forEach((r) => r.rails.forEach((x, k) => {
     // Rail frame: x across the face (mirrored so the frame stays right-handed), y into the case, z along.
     const frame = new THREE.Matrix4().makeBasis(
@@ -1102,7 +1201,9 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         fix: { label: 'Place supports automatically', patch: { supports: 'auto' } },
       });
     }
-    notes.push(`Print ${railCount} rails${joined}. ` +
+    const depth = railSpec(cfg).height;
+    const shallow = depth < RAILS.printed.height ? ` They are ${depth} mm deep: a ${cfg.hp} HP span needs no more to stay as stiff as a 20 mm rail at 84 HP.` : '';
+    notes.push(`Print ${railCount} rails${joined}.${shallow} ` +
       (cfg.printedRailStyle === 'nuts' ? 'Slide M3 square nuts (DIN 562) into the channel before mounting.' : 'Holes are pilot holes for M3 self-tapping screws.'));
   }
 
