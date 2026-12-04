@@ -237,7 +237,7 @@ select {
 
 .messages { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; background: var(--panel); }
 .msg { font-size: 13px; padding: 4px 10px; border-radius: 2px; position: relative; line-height: 1.4; }
-.msg.warn { color: var(--warn); background: var(--warn-soft); box-shadow: inset 2px 0 var(--warn); }
+.msg.warn { color: var(--warn); background: var(--warn-soft); border: 1px solid var(--signal-line); }
 /* A warning with a known fix: the text, then a button that makes the change. */
 .msg.warn:has(.fix-btn) { display: flex; align-items: center; gap: 12px; padding-right: 4px; }
 .msg.warn > span { flex: 1; min-width: 0; }
