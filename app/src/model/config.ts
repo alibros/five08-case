@@ -154,6 +154,8 @@ export interface CaseConfig {
     spacing: number;
     /** Engrave part names (blue fill in SVG, ENGRAVE layer in DXF). */
     labels: boolean;
+    /** Windows cut through the panels, each its own shape, size and bar width (see geometry/windows). */
+    windows?: Partial<Record<WindowPanel, WindowSpec>>;
     /** What a custom material looks like in the preview (listed materials know their own). */
     look: MaterialLook;
   };

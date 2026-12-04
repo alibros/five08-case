@@ -56,14 +56,16 @@ export const minBarFor = (spec: WindowSpec) => Math.max(MIN_BAR, Math.ceil(spec.
  * each layer, so on a 42 HP case 26 mm diamonds saved the most plastic but added most of an
  * hour, while 52 mm ones saved less plastic and a little time.
  */
-export const WINDOW_PRESETS: { id: string; label: string; hint: string; specs: Partial<Record<WindowPanel, WindowSpec>> }[] = [
-  { id: 'none', label: 'None', hint: 'Solid panels', specs: {} },
+export const WINDOW_PRESETS: { id: string; label: string; hint: string; laserHint: string; specs: Partial<Record<WindowPanel, WindowSpec>> }[] = [
+  { id: 'none', label: 'None', hint: 'Solid panels', laserHint: 'Solid panels', specs: {} },
   {
     id: 'balanced', label: 'Balanced', hint: 'Big diamonds in the floor and back: less plastic and a little faster',
+    laserHint: 'Big diamonds in the floor and back: a lighter case for a little more cutting',
     specs: { floor: { shape: 'diamond', size: 52, bar: 6 }, back: { shape: 'diamond', size: 52, bar: 6 } },
   },
   {
     id: 'lightest', label: 'Lightest', hint: 'Every panel windowed: the least plastic, but more travel (slower)',
+    laserHint: 'Every panel windowed: the lightest case, and the most cutting',
     specs: {
       floor: { shape: 'diamond', size: 34, bar: 5 }, back: { shape: 'diamond', size: 34, bar: 5 },
       // The front and top are short: narrow slots fit where diamonds don't.
@@ -73,17 +75,23 @@ export const WINDOW_PRESETS: { id: string; label: string; hint: string; specs: P
   },
 ];
 
-/** Each panel's windows (designs saved with windows on had the balanced preset). */
-export function windowSpecs(cfg: Pick<CaseConfig, 'print'>): Partial<Record<WindowPanel, WindowSpec>> {
-  const w = cfg.print.windows;
+/** The shapes a panel can have: any on a laser-cut panel (flat sheet); upright printed panels only those that print without support. */
+export const shapesFor = (build: CaseConfig['build'], panel: WindowPanel): WindowShape[] =>
+  build === 'laser' || WINDOW_PANELS.find((p) => p.id === panel)?.side ? SIDE_SHAPES : WALL_SHAPES;
+
+/**
+ * Each panel's windows for the current build (laser and print keep their own); printed designs
+ * saved with windows on had the balanced preset.
+ */
+export function windowSpecs(cfg: Pick<CaseConfig, 'print' | 'build'> & { laser?: { windows?: Partial<Record<WindowPanel, WindowSpec>> } }): Partial<Record<WindowPanel, WindowSpec>> {
+  const w = cfg.build === 'laser' ? cfg.laser?.windows : cfg.print.windows;
   if (w === true) return WINDOW_PRESETS[1].specs;
   if (!w || typeof w !== 'object') return {};
   const out: Partial<Record<WindowPanel, WindowSpec>> = {};
   for (const p of WINDOW_PANELS) {
     const spec = w[p.id];
     if (!spec || spec.shape === 'none') continue;
-    const shapes = p.side ? SIDE_SHAPES : WALL_SHAPES;
-    if (!shapes.includes(spec.shape)) continue;
+    if (!shapesFor(cfg.build, p.id).includes(spec.shape)) continue;
     out[p.id] = { shape: spec.shape, size: Math.max(8, spec.size), bar: Math.max(MIN_BAR, spec.bar) };
   }
   return out;
@@ -182,6 +190,23 @@ export function wallWindows(
   const cutter = s.keep(s.keep(polygon(s, polys).extrude(w.thickness + 2)).transform(m.elements as never));
   return { cutter, open: polys.reduce((a, c) => a + polyArea(c), 0) / (W * w.length) };
 }
+
+/**
+ * Window outlines inside a region (outlines with holes, even-odd), on a lattice laid over `box`
+ * (so the pattern lines up across the pieces of a split panel). With `swap`, the layout's up is
+ * the region's x (a wall's across-the-width direction, as on printed walls).
+ */
+export function windowsInRegion(region: V2[][], spec: WindowSpec, box: [number, number, number, number], swap = false): V2[][] {
+  if (!region.length) return [];
+  const sw = (p: V2): V2 => (swap ? [p[1], p[0]] : p);
+  const polys = region.map((c) => c.map(sw));
+  const b: [number, number, number, number] = swap ? [box[2], box[3], box[0], box[1]] : box;
+  const inside = (p: V2) => polys.reduce((n, c) => n + (pointInPolygon(p, c) ? 1 : 0), 0) % 2 === 1;
+  return layout(spec, b, inside).map((c) => c.map(sw));
+}
+
+/** Area of window outlines. */
+export const windowArea = (polys: V2[][]) => polys.reduce((a, c) => a + polyArea(c), 0);
 
 /**
  * Windows through a side panel (it prints flat, so any shape), inside `allowed` (the panel shrunk

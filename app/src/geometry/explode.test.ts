@@ -11,30 +11,45 @@ beforeAll(async () => {
   setManifold(await Module());
 });
 
-/** Every pair of solid preview parts that overlaps at explode amount e. */
+/**
+ * Every pair of solid preview parts that overlaps at explode amount e. Frees every Manifold it
+ * makes: the WASM heap is shared by every test in the file.
+ */
 function clashes(cfg: CaseConfig, steps: number[]): string[] {
   const d = buildDesign(cfg);
   const wasm = mf();
   const items = d.preview.filter((p) => p.opacity === 1);
-  const base = items.map((p) => new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: p.mesh.positions, triVerts: p.mesh.indices })));
-  const out: string[] = [];
-  for (const e of steps) {
-    const placed: Manifold[] = items.map((p, i) => {
-      const [x, y, z] = explodeOffset(p.explode, e);
-      return base[i].transform(new THREE.Matrix4().makeTranslation(x, y, z).multiply(new THREE.Matrix4().fromArray(p.matrix)).elements as never);
+  const made: { delete(): void }[] = [];
+  const keep = <T extends { delete(): void }>(x: T) => {
+    made.push(x);
+    return x;
+  };
+  try {
+    const base = items.map((p) => {
+      const mesh = new wasm.Mesh({ numProp: 3, vertProperties: p.mesh.positions, triVerts: p.mesh.indices });
+      return keep(new wasm.Manifold(mesh));
     });
-    // Only parts whose bounding boxes overlap can intersect: skip the rest, it's most pairs.
-    const boxes = placed.map((m) => m.boundingBox());
-    const near = (i: number, j: number) => [0, 1, 2].every((k) => boxes[i].min[k] < boxes[j].max[k] && boxes[j].min[k] < boxes[i].max[k]);
-    for (let i = 0; i < placed.length; i++) {
-      for (let j = i + 1; j < placed.length; j++) {
-        if (!near(i, j)) continue;
-        const v = placed[i].intersect(placed[j]).volume();
-        if (v > 1) out.push(`at ${e}: ${items[i].name} × ${items[j].name} (${v.toFixed(0)} mm³)`);
+    const out: string[] = [];
+    for (const e of steps) {
+      const placed: Manifold[] = items.map((p, i) => {
+        const [x, y, z] = explodeOffset(p.explode, e);
+        return keep(base[i].transform(new THREE.Matrix4().makeTranslation(x, y, z).multiply(new THREE.Matrix4().fromArray(p.matrix)).elements as never));
+      });
+      // Only parts whose bounding boxes overlap can intersect: skip the rest, it's most pairs.
+      const boxes = placed.map((m) => m.boundingBox());
+      const near = (i: number, j: number) => [0, 1, 2].every((k) => boxes[i].min[k] < boxes[j].max[k] && boxes[j].min[k] < boxes[i].max[k]);
+      for (let i = 0; i < placed.length; i++) {
+        for (let j = i + 1; j < placed.length; j++) {
+          if (!near(i, j)) continue;
+          const v = keep(placed[i].intersect(placed[j])).volume();
+          if (v > 1) out.push(`at ${e}: ${items[i].name} × ${items[j].name} (${v.toFixed(0)} mm³)`);
+        }
       }
     }
+    return out;
+  } finally {
+    for (const m of made) m.delete();
   }
-  return out;
 }
 
 const STEPS = [0, 0.05, 0.12, 0.22, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
@@ -71,6 +86,9 @@ describe('exploded view', () => {
       const base = LAYOUT_PRESETS.find((p) => p.id === 'stepped9u')!.apply(structuredClone(DEFAULT_CONFIG));
       return [`stepped9u print, ${joint}, windows`, { ...base, build: 'print' as const, print: { ...base.print, joint, windows: true } }] as const;
     }),
+    // Laser windows: plain corners and living hinges, on the 84 HP default.
+    ...(['butt', 'hinge'] as const).map((corners) => [`84 HP laser, ${corners} corners, lightest windows`,
+      { ...structuredClone(DEFAULT_CONFIG), laser: { ...DEFAULT_CONFIG.laser, corners, windows: WINDOW_PRESETS[2].specs } }] as const),
     // Every panel windowed, on a case also cut front to back.
     ...(['finger', 'inserts'] as const).map((joint) => [`42 HP deep tiered print, ${joint}, lightest windows`,
       { ...deepCase(joint), print: { ...deepCase(joint).print, windows: WINDOW_PRESETS[2].specs } }] as const),

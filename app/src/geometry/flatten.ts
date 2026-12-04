@@ -44,6 +44,11 @@ export interface SplitOptions {
   seams?: { place: SeamPlace; at: number[] };
   /** Set when custom seam positions couldn't be used (a piece too long for the sheet). */
   report?: { ignored: boolean };
+  /**
+   * Try every piece count across the first axis before the second: for a living-hinge panel,
+   * where a seam across the second axis would run through every hinge.
+   */
+  axisFirst?: boolean;
 }
 
 export function splitToFit(s: Scope, flat: CrossSection, t: number, sheetW: number, sheetH: number, opts: SplitOptions): CrossSection[] {
@@ -58,7 +63,7 @@ export function splitToFit(s: Scope, flat: CrossSection, t: number, sheetW: numb
   const b = flat.bounds();
   const ext = [b.max[0] - b.min[0], b.max[1] - b.min[1]];
   if (fits(ext[0], ext[1])) return [flat];
-  const depth = Math.max(6, 2 * t);
+  const { depth } = dovetailSize(t);
   const shift = opts.shift ?? SEAM_SHIFT;
   // Custom seams across a spanning part: used as given when every piece fits the sheet.
   if (opts.span && opts.seams?.place === 'custom') {
@@ -67,8 +72,11 @@ export function splitToFit(s: Scope, flat: CrossSection, t: number, sheetW: numb
     if (at.length && fits(longest, ext[1])) return cutWithDovetails(s, flat, 0, at.length + 1, t, shift, opts.keepOut, at);
     if (opts.report) opts.report.ignored = true;
   }
-  for (let n = 2; n <= 8; n++) {
-    for (const axis of opts.axes) {
+  const tries = opts.axisFirst
+    ? opts.axes.flatMap((axis) => Array.from({ length: 7 }, (_, k) => ({ n: k + 2, axis })))
+    : Array.from({ length: 7 }, (_, k) => opts.axes.map((axis) => ({ n: k + 2, axis }))).flat();
+  for (const { n, axis } of tries) {
+    {
       const along = ext[axis] / n + depth + 1 + shift;
       const [w, h] = axis === 0 ? [along, ext[1]] : [ext[0], along];
       if (!fits(w, h)) continue;
@@ -153,14 +161,21 @@ export function seamPieces(lo: number, hi: number, at: number[]): number[] {
 /** How far a seam may move off its even position to avoid crossing holes. */
 export const SEAM_SHIFT = 15;
 
+/**
+ * The dovetails along a seam: deep and wide enough to lock the two pieces together by hand
+ * before the glue goes on, one every `pitch` mm or so.
+ */
+export const dovetailSize = (t: number) => {
+  const neck = Math.max(8, 2.5 * t);
+  return { depth: Math.max(9, 3 * t), neck, head: neck * 1.6, pitch: 32 };
+};
+
 export function cutWithDovetails(
   s: Scope, flat: CrossSection, axis: 0 | 1, n: number, t: number, shift = SEAM_SHIFT, keepOut: [number, number][] = [],
   seams?: number[],
 ): CrossSection[] {
   const P = (a: number, o: number): V2 => (axis === 0 ? [a, o] : [o, a]);
-  const depth = Math.max(6, 2 * t);
-  const neck = Math.max(6, 2 * t);
-  const head = neck * 1.5;
+  const { depth, neck, head, pitch } = dovetailSize(t);
   const b = flat.bounds();
   const lo = b.min[axis];
   const hi = b.max[axis];
@@ -193,7 +208,7 @@ export function cutWithDovetails(
     for (const [a, z] of runs) {
       const len = z - a;
       if (len < head + 6) continue;
-      const tails = Math.max(1, Math.floor(len / 45));
+      const tails = Math.max(1, Math.floor(len / pitch));
       for (let k = 0; k < tails; k++) {
         const m = a + ((k + 0.5) * len) / tails;
         const tail = polygon(s, [P(c - 0.5, m - neck / 2), P(c + depth, m - head / 2), P(c + depth, m + head / 2), P(c - 0.5, m + neck / 2)]);

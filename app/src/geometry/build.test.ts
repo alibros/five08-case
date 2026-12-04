@@ -12,7 +12,7 @@ import { addFlanges, railLengthOnBed } from './print';
 import { Scope, mf as getManifold, setManifold } from './manifold';
 import { wallBand } from './panels';
 import { polygonsOverlap, wallSection } from './profile';
-import { bounds } from './vec';
+import { bounds, signedArea } from './vec';
 
 beforeAll(async () => {
   setManifold(await Module());
@@ -388,8 +388,9 @@ describe('audit fixes', () => {
   });
 
   it('warns about the tightest bend as built, not the setting', () => {
-    const base = presets.find(([p]) => p === 'vertical6u')![1];
-    const d = buildDesign({ ...base, lid: { ...base.lid, enabled: true }, laser: { ...base.laser, corners: 'hinge' } });
+    // A short wall in the lid, bent at both ends.
+    const base = presets.find(([p]) => p === 'intellijel4u')![1];
+    const d = buildDesign({ ...base, top: 'rows', lid: { ...base.lid, enabled: true }, laser: { ...base.laser, corners: 'hinge' } });
     expect(d.warnings.some((w) => w.text.includes('short walls'))).toBe(true);
   });
 
@@ -753,7 +754,8 @@ describe('one-click fixes', () => {
   const cut = (type: Cutout['type'], place: Cutout['place'], x: number, w = 10, h = 10): Cutout => ({ id: `${type}-${place}-${x}`, type, place, x, w, h });
   const cases: [string, CaseConfig, string, RegExp][] = [
     ['rows that collide', { ...D, rows: [{ id: 'a', format: '3U', angle: 60, gapBefore: 0 }, { id: 'b', format: '3U', angle: 10, gapBefore: 0 }] }, 'collide', /gap before row 2/],
-    ['modules in a rounded corner', { ...preset('skiff3u'), bottomClearance: 0, bendRadius: 60, laser: { ...D.laser, corners: 'hinge' } }, 'rounded corner', /space below|bend radius/],
+    // Deep modules reach the back corner (the wrap's ends bulge outwards past the rows instead).
+    ['modules in a rounded corner', { ...preset('skiff3u'), moduleDepth: 100, bottomClearance: 0, bendRadius: 60, laser: { ...D.laser, corners: 'hinge' } }, 'rounded corner', /space below|bend radius/],
     ['a PSU in the modules', { ...preset('skiff3u'), bottomClearance: 0, psu: { ...D.psu, enabled: true, preset: 'custom', w: 100, d: 80, h: 40 } }, 'PSU space overlaps', /mm space below/],
     ['a floor bus board in the modules', { ...preset('desk3u'), bus: { ...D.bus, kind: 'one', place: 'floor', h: 30 } }, 'runs into the modules', /mm space below/],
     ['a bus board on the PSU', { ...preset('stepped6u'), bottomClearance: 60, psu: { ...D.psu, enabled: true, place: 'floorBack', d: 150 }, bus: { ...D.bus, kind: 'one', place: 'floor', d: 150 } }, 'overlaps the PSU', /bus board|PSU/],
@@ -761,7 +763,7 @@ describe('one-click fixes', () => {
     ['a bus board longer than the case', { ...preset('skiff3u'), hp: 42, bottomClearance: 40, bus: { ...D.bus, kind: 'one' } }, 'longer than the case', /Widen the case to \d+ HP/],
     ['hinges in acrylic', { ...D, laser: { ...D.laser, corners: 'hinge', material: 'acrylic3' } }, 'plywood', /birch plywood 3 mm/],
     ['a tight bend', { ...preset('stepped6u'), bendRadius: 8, laser: { ...D.laser, corners: 'hinge' } }, 'bend is tight', /15 mm bend radius/],
-    ['a bend short walls hold tight', { ...preset('vertical6u'), lid: { ...D.lid, enabled: true }, laser: { ...D.laser, corners: 'hinge' } }, 'bend is tight', /finger corners/],
+    ['a bend short walls hold tight', { ...preset('intellijel4u'), top: 'rows', lid: { ...D.lid, enabled: true }, laser: { ...D.laser, corners: 'hinge' } }, 'bend is tight', /finger corners/],
     ['a thin flat lid top', { ...D, lid: { ...D.lid, enabled: true }, top: 'flat' }, 'bow', /6 mm/],
     ['long printed rails', { ...D, rail: 'printed', hp: 126, supports: 0 }, 'sag', /aluminium rails/],
     ['a cut-out off the end of the back wall', { ...preset('stepped6u'), cutouts: [cut('iec', 'back', 10)] }, 'does not fit', /Move the IEC .* mm from the left/],
@@ -1120,10 +1122,10 @@ describe('windows', () => {
 
   it('opens older designs with windows on as the balanced preset', async () => {
     const { windowSpecs, WINDOW_PRESETS } = await import('./windows');
-    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: true } })).toEqual(WINDOW_PRESETS[1].specs);
-    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: false } })).toEqual({});
+    expect(windowSpecs({ build: 'print', print: { ...DEFAULT_CONFIG.print, windows: true } })).toEqual(WINDOW_PRESETS[1].specs);
+    expect(windowSpecs({ build: 'print', print: { ...DEFAULT_CONFIG.print, windows: false } })).toEqual({});
     // Shapes an upright panel can't print are ignored there.
-    expect(windowSpecs({ print: { ...DEFAULT_CONFIG.print, windows: { back: { shape: 'circle', size: 20, bar: 5 } } } })).toEqual({});
+    expect(windowSpecs({ build: 'print', print: { ...DEFAULT_CONFIG.print, windows: { back: { shape: 'circle', size: 20, bar: 5 } } } })).toEqual({});
   });
 
   it('puts windows in every panel with the lightest preset, each one lighter', async () => {
@@ -1178,5 +1180,121 @@ describe('windows', () => {
         expect(dy + 1e-9, `${shape} edge ${i}`).toBeGreaterThanOrEqual(dx);
       });
     }
+  });
+});
+
+describe('laser windows', () => {
+  const laser = (windows: CaseConfig['laser']['windows'], extra: Partial<CaseConfig> = {}): CaseConfig =>
+    ({ ...structuredClone(DEFAULT_CONFIG), ...extra, build: 'laser', laser: { ...DEFAULT_CONFIG.laser, ...(extra.laser ?? {}), windows } });
+  const area = (d: ReturnType<typeof buildDesign>) => d.flatParts.reduce((a, p) => a + p.qty * p.contours.reduce((b, c) => b + signedArea(c), 0), 0);
+
+  it('offers every shape on every laser panel, and keeps print and laser windows apart', async () => {
+    const { shapesFor, windowSpecs, WINDOW_PRESETS } = await import('./windows');
+    for (const panel of ['floor', 'back', 'front', 'cap', 'left', 'right'] as const) expect(shapesFor('laser', panel)).toContain('circle');
+    expect(shapesFor('print', 'back')).not.toContain('circle');
+    const cfg = laser({ back: { shape: 'circle', size: 30, bar: 6 } });
+    expect(windowSpecs(cfg)).toEqual({ back: { shape: 'circle', size: 30, bar: 6 } });
+    expect(windowSpecs({ ...cfg, build: 'print', print: { ...cfg.print, windows: WINDOW_PRESETS[1].specs } })).toEqual(WINDOW_PRESETS[1].specs);
+  });
+
+  it.each(['balanced', 'lightest'] as const)('cuts the %s preset with less material and no warnings', async (id) => {
+    const { WINDOW_PRESETS } = await import('./windows');
+    const specs = WINDOW_PRESETS.find((x) => x.id === id)!.specs;
+    const plain = buildDesign(laser({}));
+    const lit = buildDesign(laser(specs));
+    expect(area(lit)).toBeLessThan(area(plain) * 0.9);
+    expect(lit.warnings).toEqual([]);
+    expect(lit.notes.some((n) => n.startsWith('Windows in'))).toBe(true);
+    expect(lit.sheets.every((sh) => !sh.oversize)).toBe(true);
+  });
+
+  it('makes the side panels two parts when their windows differ', () => {
+    const same = buildDesign(laser({ left: { shape: 'hex', size: 26, bar: 5 }, right: { shape: 'hex', size: 26, bar: 5 } }));
+    const differ = buildDesign(laser({ left: { shape: 'hex', size: 26, bar: 5 }, right: { shape: 'circle', size: 30, bar: 6 } }));
+    expect(same.flatParts.filter((p) => p.name.startsWith('Side panel')).map((p) => p.qty)).toEqual([2]);
+    expect(differ.flatParts.filter((p) => p.name.startsWith('Side panel')).map((p) => p.name)).toEqual(['Side panel (left)', 'Side panel (right)']);
+  });
+
+  it('keeps windows a border clear of seams, dovetails and edges on split panels', async () => {
+    const { WINDOW_BORDER } = await import('./windows');
+    const { polygonGap } = await import('./vec');
+    const extra: Partial<CaseConfig> = { hp: 168, laser: { ...DEFAULT_CONFIG.laser, sheetW: 495, sheetH: 279 } };
+    const plain = buildDesign(laser({}, extra));
+    const lit = buildDesign(laser({ floor: { shape: 'diamond', size: 40, bar: 6 }, back: { shape: 'diamond', size: 40, bar: 6 } }, extra));
+    const split = lit.flatParts.filter((p) => / of /.test(p.name) && /Floor|Back/.test(p.name));
+    expect(split.length).toBeGreaterThan(2);
+    let windows = 0;
+    for (const part of split) {
+      const before = plain.flatParts.find((p) => p.name === part.name)!;
+      const holes = (c: [number, number][][]) => c.filter((q) => signedArea(q) < 0);
+      const known = holes(before.contours).length;
+      const outer = part.contours.filter((q) => signedArea(q) > 0);
+      const added = holes(part.contours).length - known;
+      expect(added).toBeGreaterThanOrEqual(0);
+      windows += added;
+      // Window holes are the diamonds: four corners. Each is a border clear of the outline (seams and dovetails included).
+      for (const h of holes(part.contours).filter((q) => q.length === 4)) {
+        for (const o of outer) expect(polygonGap(o, h)).toBeGreaterThanOrEqual(WINDOW_BORDER - 0.5);
+      }
+    }
+    expect(windows).toBeGreaterThan(4);
+  });
+});
+
+describe('living hinge wraps', () => {
+  const hinge = (extra: Partial<CaseConfig> = {}): CaseConfig =>
+    ({ ...structuredClone(DEFAULT_CONFIG), ...extra, build: 'laser', laser: { ...DEFAULT_CONFIG.laser, ...(extra.laser ?? {}), corners: 'hinge' } });
+
+  // The default case with each top, a stepped case, and a tall tiered one with a steep back row.
+  const ends: [string, CaseConfig][] = [
+    ['default, top follows rows', hinge({ top: 'rows' })],
+    ['default, flat top', hinge({ top: 'flat' })],
+    ['84 HP stepped', hinge({ hp: 84, lip: 0, sideMargin: 2, cornerRadius: 0, top: 'flat',
+      rows: [{ id: 'a', format: '3U', angle: 10, gapBefore: 0 }, { id: 'b', format: '3U', angle: 40, gapBefore: 0 }] })],
+    ['62 HP tiered', hinge({ hp: 62, lip: 0, sideMargin: 2, cornerRadius: 0, top: 'flat',
+      rows: [{ id: 'a', format: '3U', angle: 5, gapBefore: 0 }, { id: 'b', format: '3U', angle: 69, gapBefore: 17 }] })],
+    // A 7 mm top behind the row and a 14 mm front: too short to hold, so the wrap finishes at the wall before.
+    ['desk 3U, flat top', hinge({ ...LAYOUT_PRESETS.find((q) => q.id === 'desk3u')!.apply(structuredClone(DEFAULT_CONFIG)), top: 'flat' })],
+    ['vertical 6U', hinge(LAYOUT_PRESETS.find((q) => q.id === 'vertical6u')!.apply(structuredClone(DEFAULT_CONFIG)))],
+  ];
+  it.each(ends)('%s: each end of the wrap is a flat held by the side panels, not a loose flap', async (_name, cfg) => {
+    const { computeProfile, END_STUB } = await import('./profile');
+    const { HINGE_MIN_RADIUS, wrapEndFlat } = await import('./build');
+    const t = cfg.laser.thickness;
+    const p = computeProfile(cfg, t, { margin: 0, cornerFingers: false, bendRadius: cfg.bendRadius, endFlat: wrapEndFlat(cfg), minBend: HINGE_MIN_RADIUS * t });
+    // No wall too short to take a tab is left anywhere in the wrap.
+    for (const w of p.case.walls) if (w.role !== 'filler') expect(w.length).toBeGreaterThanOrEqual(END_STUB - 0.5);
+    const wraps = p.case.strips.filter((st) => st.some((it) => it.kind === 'bend'));
+    expect(wraps.length).toBe(1);
+    const wrap = wraps[0];
+    // Front to top in one panel: it starts and ends on a wall, never on a bend.
+    expect(wrap[0].kind).toBe('wall');
+    expect(wrap[wrap.length - 1].kind).toBe('wall');
+    for (const [endItem, bendItem] of [[wrap[0], wrap[1]], [wrap[wrap.length - 1], wrap[wrap.length - 2]]]) {
+      if (endItem.kind !== 'wall' || bendItem.kind !== 'bend') throw new Error('wrap ends in a bend');
+      // Long enough for its tabs, unless the bend is already as tight as a hinge goes.
+      if (bendItem.bend.radius > HINGE_MIN_RADIUS * t + 0.01) expect(endItem.wall.length).toBeGreaterThanOrEqual(wrapEndFlat(cfg) - 2 * t);
+      expect(bendItem.bend.radius).toBeGreaterThanOrEqual(HINGE_MIN_RADIUS * t - 0.01);
+    }
+    const d = buildDesign(cfg);
+    expect(d.warnings.filter((w) => w.key.startsWith('hinge:'))).toEqual([]);
+    // Every wrap piece is a proper panel, not a sliver.
+    for (const part of d.flatParts.filter((q) => q.name.startsWith('Wrap panel'))) expect(Math.min(part.width, part.height)).toBeGreaterThan(60);
+  });
+
+  it.each(['flat', 'angle'] as const)('builds a skiff with a %s lid and bent corners', (top) => {
+    // The lid's seam end and a hull corner are the same point reached two ways: it used to drop out.
+    const base = LAYOUT_PRESETS.find((q) => q.id === 'skiff3u')!.apply(structuredClone(DEFAULT_CONFIG));
+    expect(() => buildDesign(hinge({ ...base, top, lid: { ...base.lid, enabled: true } }))).not.toThrow();
+  });
+
+  it('splits a wrap too long for the sheet along its length, not through its hinges', () => {
+    const d = buildDesign(hinge({ laser: { ...DEFAULT_CONFIG.laser, machine: 'custom', sheetW: 495, sheetH: 279 } }));
+    const wraps = d.flatParts.filter((p) => p.name.startsWith('Wrap panel'));
+    expect(wraps.length).toBeGreaterThan(1);
+    // Every piece spans the full width of the case.
+    const full = Math.max(...wraps.map((p) => p.width));
+    for (const p of wraps) expect(p.width).toBeCloseTo(full, 0);
+    expect(d.warnings.filter((w) => w.key.startsWith('hinge:seam'))).toEqual([]);
   });
 });

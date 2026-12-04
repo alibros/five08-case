@@ -91,6 +91,14 @@ export interface ShellOptions {
   cornerFingers: boolean;
   /** Round wall-to-wall corners to this inner radius (0 = sharp). */
   bendRadius: number;
+  /**
+   * Living hinges: the flat a wall with a bend at only one end (the front and top ends of the
+   * wrap) keeps for its tabs into the side panels. Its bend gets tighter to leave it, but not
+   * below `minBend`.
+   */
+  endFlat?: number;
+  /** The tightest an end bend may go to leave `endFlat`. */
+  minBend?: number;
 }
 
 export interface WallPiece {
@@ -288,14 +296,16 @@ function mergeCollinear(pts: V2[], edges: Edge[]): { pts: V2[]; edges: Edge[] } 
 export function buildShell(envelope: V2[], edges: Edge[], opts: ShellOptions): Shell {
   const { t, margin, faceOffset, cornerFingers } = opts;
   const merged = mergeCollinear(envelope, edges);
-  const rounded = opts.bendRadius > 0 ? roundWallCorners(merged.pts, merged.edges, opts.bendRadius) : merged;
+  const stubs = opts.endFlat && opts.bendRadius > 0 ? dropStubEnds(merged.pts, merged.edges, t, opts.minBend ?? 0) : merged;
+  const rounded = opts.bendRadius > 0 ? roundWallCorners(stubs.pts, stubs.edges, opts.bendRadius, opts.endFlat ?? 0, opts.minBend ?? 0) : stubs;
   const pts = rounded.pts;
   const E = rounded.edges;
   const n = pts.length;
   // A filler strip between rows sits inside, level with the panels, so the side panel
   // runs past it at the same height as over the faces.
   const isFiller = (e: Edge) => e.role === 'filler';
-  const offsets = E.map((e) => (isFiller(e) || e.kind === 'face' ? faceOffset : e.kind === 'wall' || e.kind === 'bend' ? t + margin : 0));
+  // A wall left out at the end of a wrap (a seam with a wall's role) keeps the side panel's outline as it was.
+  const offsets = E.map((e) => (isFiller(e) || e.kind === 'face' ? faceOffset : e.kind === 'wall' || e.kind === 'bend' || (e.kind === 'seam' && e.role) ? t + margin : 0));
   const outlineIndex: number[] = [];
   const outline = offsetPolygon(pts, offsets, outlineIndex);
 
@@ -394,11 +404,45 @@ export function buildShell(envelope: V2[], edges: Edge[], opts: ShellOptions): S
   return { envelope: pts, edges: E, outline, outlineIndex, walls, strips, bends };
 }
 
+/** The least straight a wrap's end may keep past its bend and still take a tab into the side panels. */
+export const END_STUB = 8;
+
 /**
- * Replaces each convex corner between two walls with an arc of the given inner
- * radius (smaller where the walls are short), so one panel can bend round it.
+ * Living hinges: a wall at an end of the wrap too short to keep `END_STUB` past a bend of radius
+ * `minBend` (and past its square-cut end at the face) would only be a loose flap. It is left out:
+ * the wrap finishes square at the wall before it, held by that wall's tabs right to its end, and
+ * the side panels close the narrow gap (it sits behind or below a row's rail).
  */
-function roundWallCorners(pts: V2[], edges: Edge[], radius: number): { pts: V2[]; edges: Edge[] } {
+function dropStubEnds(pts: V2[], edges: Edge[], t: number, minBend: number): { pts: V2[]; edges: Edge[] } {
+  const n = pts.length;
+  const E = [...edges];
+  const isWall = (k: number) => edges[(k + n) % n].kind === 'wall';
+  const dir = (k: number) => normalize(sub(pts[(k + 1 + n) % n], pts[(k + n) % n]));
+  for (let i = 0; i < n; i++) {
+    if (!isWall(i) || edges[i].role === 'filler' || isWall(i - 1) === isWall(i + 1)) continue;
+    // The corner it shares with the next wall of the wrap, and how much a hinge round it takes up.
+    const bentAtStart = isWall(i - 1);
+    const [a, b] = bentAtStart ? [dir(i - 1), dir(i)] : [dir(i), dir(i + 1)];
+    if (cross(a, b) > -1e-6) continue;
+    const half = Math.tan(Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) / 2);
+    // What the square-cut end loses where it meets the face at an angle (as buildShell trims it).
+    const e = dir(i);
+    const u = bentAtStart ? mul(e, -1) : e;
+    const nf = outwardNormal(bentAtStart ? dir(i + 1) : dir(i - 1));
+    const across = dot(u, nf);
+    const trim = across < -1e-6 ? Math.max(0, t * dot(outwardNormal(e), nf)) / -across : 0;
+    if (length(sub(pts[(i + 1) % n], pts[i])) - trim < minBend * half + END_STUB) E[i] = { kind: 'seam', role: edges[i].role };
+  }
+  return { pts, edges: E };
+}
+
+/**
+ * Replaces each convex corner between two walls with an arc of the given inner radius (smaller
+ * where the walls are short), so one panel can bend round it. A wall bent at one end only (an end
+ * of the wrap, finishing at a face) keeps at least `endFlat` straight for its tabs where a bend no
+ * tighter than `minBend` allows it: the end is held by the side panels, not left as a loose flap.
+ */
+function roundWallCorners(pts: V2[], edges: Edge[], radius: number, endFlat = 0, minBend = 0): { pts: V2[]; edges: Edge[] } {
   const n = pts.length;
   const P: V2[] = [];
   const E: Edge[] = [];
@@ -417,7 +461,12 @@ function roundWallCorners(pts: V2[], edges: Edge[], radius: number): { pts: V2[]
     }
     const sweep = Math.acos(Math.max(-1, Math.min(1, dot(ePrev, eCur))));
     const half = Math.tan(sweep / 2);
-    const d = Math.min(radius * half, 0.45 * lenPrev, 0.45 * lenCur);
+    // A wall bent at both ends gives each bend up to 0.45 of it. An end of the wrap (bent at this
+    // end only) keeps `endFlat` for its tabs, or at least END_STUB with the tightest hinge allowed.
+    const cap = (isEnd: boolean, len: number) => (isEnd && endFlat > 0
+      ? Math.max(len - endFlat, Math.min(minBend * half, len - END_STUB))
+      : 0.45 * len);
+    const d = Math.min(radius * half, cap(edges[(prev - 1 + n) % n].kind !== 'wall', lenPrev), cap(edges[(i + 1) % n].kind !== 'wall', lenCur));
     const R = d / half;
     const t1 = sub(V, mul(ePrev, d));
     const center = sub(t1, mul(outwardNormal(ePrev), R));
@@ -453,9 +502,11 @@ export function wallSection(w: WallPiece, s0 = 0, s1 = w.length): V2[] {
 export function computeProfile(
   cfg: CaseConfig,
   t: number,
-  joints: { margin: number; cornerFingers: boolean; bendRadius: number } = { margin: cfg.sideMargin, cornerFingers: false, bendRadius: 0 },
+  joints: { margin: number; cornerFingers: boolean; bendRadius: number; endFlat?: number; minBend?: number } = { margin: cfg.sideMargin, cornerFingers: false, bendRadius: 0 },
 ): CaseProfile {
-  const shellOpts: ShellOptions = { t, margin: joints.margin, faceOffset: cfg.lip, cornerFingers: joints.cornerFingers, bendRadius: joints.bendRadius };
+  const shellOpts: ShellOptions = {
+    t, margin: joints.margin, faceOffset: cfg.lip, cornerFingers: joints.cornerFingers, bendRadius: joints.bendRadius, endFlat: joints.endFlat, minBend: joints.minBend,
+  };
   const warnings: ProfileWarning[] = [];
   const rows = layoutRows(cfg);
   const internalWidth = cfg.hp * 5.08 + cfg.widthClearance;
@@ -584,7 +635,7 @@ export function computeProfile(
 
   let lid: Shell | null = null;
   if (cfg.lid.enabled) {
-    lid = buildLid(caseShell, cfg, { ...shellOpts, faceOffset: 0 }, rows);
+    lid = buildLid(caseShell, cfg, { ...shellOpts, faceOffset: 0, endFlat: 0 }, rows);
     // A front row leaning past upright tucks its bottom edge back under the panel above it, so
     // the lid's bottom wall closes right across the lowest jacks.
     if (cfg.rows[0].angle > 90) {
@@ -776,7 +827,8 @@ function buildLid(shell: Shell, cfg: CaseConfig, opts: ShellOptions, rows: RowGe
   // The lid is the hull minus the case: go clockwise over the top from the seam's
   // front end to its back end, then return along the case's real top edge. (The
   // hull's own bottom edge can cut straight under a ridge, inside the case.)
-  const near = (a: V2, b: V2) => length(sub(a, b)) < 1e-6;
+  // The hull snaps its points to a micron: match the seam's ends to it a little looser.
+  const near = (a: V2, b: V2) => length(sub(a, b)) < 1e-4;
   const front = seam[0];
   const back = seam[seam.length - 1];
   // A seam end can sit part-way along a hull edge (an upright front row puts it in line

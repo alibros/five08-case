@@ -34,7 +34,10 @@ export function signedArea(pts: V2[]): number {
 
 /** Andrew's monotone chain. Returns a clockwise hull (y up). */
 export function convexHull(points: V2[]): V2[] {
-  const pts = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  // Snap to a micron first: near-duplicate points (the same corner reached two ways) otherwise
+  // sort apart and make a real corner look like a dent, dropping it.
+  const snap = (v: number) => Math.round(v * 1e6) / 1e6;
+  const pts = points.map((p): V2 => [snap(p[0]), snap(p[1])]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (pts.length < 3) return pts;
   const turn = (o: V2, a: V2, b: V2) => cross(sub(a, o), sub(b, o));
   const lower: V2[] = [];

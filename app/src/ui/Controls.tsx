@@ -8,7 +8,7 @@ import {
   type CutoutType, type RailTypeId, type RowFormatId,
 } from '../model/specs';
 import { More, NumberField, NumInput, OptionCards, Section, Segmented, SelectField, Toggle } from './fields';
-import { MIN_BAR, minBarFor, SIDE_SHAPES, WALL_SHAPES, WINDOW_PANELS, WINDOW_PRESETS, windowSpecs, type WindowPanel, type WindowShape, type WindowSpec } from '../geometry/windows';
+import { MIN_BAR, minBarFor, shapesFor, WINDOW_PANELS, WINDOW_PRESETS, windowSpecs, type WindowPanel, type WindowShape, type WindowSpec } from '../geometry/windows';
 import { JointIcons } from './icons';
 import { PresetCards } from './PresetCards';
 import { applyRack, parseRackPage, rackId, rackPower } from '../model/modulargrid';
@@ -227,6 +227,7 @@ export function Controls({ cfg, set, brush, setBrush }: Props & {
               ]}
             />
             <p className="hint">{SIDE_JOINT_HINTS[cfg.laser.joint]} {CORNER_HINTS[cfg.laser.corners]}</p>
+            <Windows cfg={cfg} set={set} />
             <Toggle label="Engrave part names" checked={cfg.laser.labels} onChange={(labels) => sub('laser', { labels })} />
             <More label="Sheet, material and joint sizes">
               <div className="grid2">
@@ -595,12 +596,15 @@ const SEAM_OPTIONS: { value: SeamPlace; label: string }[] = [
 const SHAPE_LABELS: Record<WindowShape, string> = { none: 'None', diamond: 'Diamonds', slot: 'Slots', hex: 'Honeycomb', circle: 'Circles' };
 
 /**
- * Windows through a printed case's panels: a preset, or each panel's own shape, size and bar.
- * Upright panels (floor, back, front, top) only offer shapes that print without support.
+ * Windows through the panels, laser cut or printed (each keeps its own): a preset, or each panel's
+ * own shape, size and bar. Upright printed panels (floor, back, front, top) only offer shapes
+ * that print without support; laser panels are flat sheets, so any shape.
  */
 function Windows({ cfg, set }: { cfg: CaseConfig; set: (fn: (c: CaseConfig) => CaseConfig) => void }) {
   const specs = windowSpecs(cfg);
-  const setSpecs = (next: Partial<Record<WindowPanel, WindowSpec>>) => set((c) => ({ ...c, print: { ...c.print, windows: next } }));
+  const laser = cfg.build === 'laser';
+  const setSpecs = (next: Partial<Record<WindowPanel, WindowSpec>>) =>
+    set((c) => (c.build === 'laser' ? { ...c, laser: { ...c.laser, windows: next } } : { ...c, print: { ...c.print, windows: next } }));
   const same = (a: Partial<Record<WindowPanel, WindowSpec>>, b: Partial<Record<WindowPanel, WindowSpec>>) => JSON.stringify(a) === JSON.stringify(b);
   const preset = WINDOW_PRESETS.find((x) => same(x.specs, specs));
   const count = Object.keys(specs).length;
@@ -609,17 +613,22 @@ function Windows({ cfg, set }: { cfg: CaseConfig; set: (fn: (c: CaseConfig) => C
       <div className="field-label">Windows</div>
       <div className="chip-row">
         {WINDOW_PRESETS.map((x) => (
-          <button key={x.id} className={`chip ${preset?.id === x.id ? 'on' : ''}`} title={x.hint} onClick={() => setSpecs(x.specs)}>{x.label}</button>
+          <button key={x.id} className={`chip ${preset?.id === x.id ? 'on' : ''}`} title={laser ? x.laserHint : x.hint} onClick={() => setSpecs(x.specs)}>{x.label}</button>
         ))}
         {!preset && <span className="chip on" aria-disabled>Custom</span>}
       </div>
-      <p className="hint">{preset ? `${preset.hint}.` : `${count} panel${count === 1 ? '' : 's'} windowed.`} Windows keep a solid border and bars, stay clear of seams, rails and fixings, and upright panels only get shapes that print without support. Bigger windows print faster; small ones save more plastic.</p>
+      <p className="hint">
+        {preset ? `${laser ? preset.laserHint : preset.hint}.` : `${count} panel${count === 1 ? '' : 's'} windowed.`}{' '}
+        {laser
+          ? 'Windows keep a solid border and bars, and stay clear of seams, dovetails, tabs, slots, hinges, rail holes and fixings. More, smaller windows mean more cutting.'
+          : 'Windows keep a solid border and bars, stay clear of seams, rails and fixings, and upright panels only get shapes that print without support. Bigger windows print faster; small ones save more plastic.'}
+      </p>
       <More label="Each panel">
         {WINDOW_PANELS.map((pnl) => {
           const spec = specs[pnl.id];
-          const shapes = pnl.side ? SIDE_SHAPES : WALL_SHAPES;
+          const shapes = shapesFor(cfg.build, pnl.id);
           const change = (patch: Partial<WindowSpec>) => {
-            const base: WindowSpec = spec ?? { shape: pnl.side ? 'hex' : 'diamond', size: pnl.side ? 26 : 40, bar: 6 };
+            const base: WindowSpec = spec ?? { shape: pnl.side || laser ? 'hex' : 'diamond', size: pnl.side ? 26 : 40, bar: 6 };
             const next = { ...base, ...patch };
             const all = { ...specs };
             if (next.shape === 'none') delete all[pnl.id];

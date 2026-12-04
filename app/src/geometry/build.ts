@@ -14,7 +14,7 @@ import {
 } from './panels';
 import type { ExplodeMove } from './explode';
 import { orientForPrint, printBody, printedRailSegments, railJoints, SCARF, splitForPrinter } from './print';
-import { maxOpen, minBarFor, sideWindows, WINDOW_BORDER, WINDOW_PANELS, wallWindows, windowSpecs, type WindowPanel } from './windows';
+import { maxOpen, minBarFor, sideWindows, WINDOW_BORDER, WINDOW_PANELS, wallWindows, windowArea, windowsInRegion, windowSpecs, type WindowPanel, type WindowSpec } from './windows';
 import { planRibs } from './supports';
 import { Engraver, mergeArt, partEngrave } from './engrave/engraver';
 import { artOnPiece, applyAffine, wallAxes, type CompiledPanel, type FaceArtFlat } from './engrave/place';
@@ -33,6 +33,54 @@ export type { BomLine, Design, FlatPart, PartGroup, PreviewItem, SolidPart } fro
 
 /** g/cm³; walls print close to solid, so this slightly overestimates a sparse-infill print. */
 const PETG_DENSITY = 1.27;
+
+/**
+ * After windows are laid out: a note for any panel with no room for them, a warning (with a fix)
+ * for bars too thin for the window size or a panel opened too far, and a note listing the
+ * windowed panels. Returns their names.
+ */
+function checkWindows(
+  specs: Partial<Record<WindowPanel, WindowSpec>>, opened: Partial<Record<WindowPanel, number[]>>, cfg: CaseConfig,
+  warnings: Warning[], notes: string[], build: 'laser' | 'print',
+): string[] {
+  const windowed: string[] = [];
+  const set = (panel: WindowPanel, spec: WindowSpec) => {
+    const windows = { ...specs, [panel]: spec };
+    return build === 'laser' ? { laser: { ...cfg.laser, windows } } : { print: { ...cfg.print, windows } };
+  };
+  for (const pnl of WINDOW_PANELS) {
+    const spec = specs[pnl.id];
+    if (!spec) continue;
+    const opens = opened[pnl.id];
+    if (!opens) {
+      notes.push(`No room for windows in the ${pnl.label.toLowerCase()} at that size: try smaller windows.`);
+      continue;
+    }
+    windowed.push(pnl.label.toLowerCase());
+    const open = Math.max(...opens);
+    const minBar = minBarFor(spec);
+    if (spec.bar < minBar) {
+      warnings.push({
+        key: `windows:bars:${pnl.id}`,
+        text: `The bars between the ${pnl.label.toLowerCase()}'s ${spec.size} mm windows are only ${spec.bar} mm: long, thin bars flex. Windows that size want bars of at least ${minBar} mm.`,
+        fix: { label: `Use ${minBar} mm bars`, patch: set(pnl.id, { ...spec, bar: minBar }) },
+      });
+    } else if (open > maxOpen(spec.shape)) {
+      warnings.push({
+        key: `windows:open:${pnl.id}`,
+        text: `The ${pnl.label.toLowerCase()} is ${Math.round(open * 100)}% open: windows that big with ${spec.bar} mm bars leave it floppy. Keep ${spec.shape === 'slot' ? 'slotted panels' : 'panels'} under ${Math.round(maxOpen(spec.shape) * 100)}% open${spec.shape === 'slot' ? ' (slots have no diagonal bars to brace them)' : ''}.`,
+        fix: { label: `Use ${spec.bar + 3} mm bars`, patch: set(pnl.id, { ...spec, bar: spec.bar + 3 }) },
+      });
+    }
+  }
+  if (windowed.length) {
+    const list = windowed.join(', ').replace(/, ([^,]*)$/, ' and $1');
+    notes.push(build === 'laser'
+      ? `Windows in the ${list}: each panel keeps a solid border and bars between windows, clear of seams, dovetails, tabs, slots, rail holes and fixings.`
+      : `Windows in the ${list}: each panel keeps a solid border and bars between windows, clear of the seams, rails and fixings. Upright panels' windows slope at 45° or steeper, so nothing needs support.`);
+  }
+  return windowed;
+}
 
 /** A thin rectangle along a segment (score lines in the preview). */
 function segmentQuad(a: V2, b: V2, w: number): V2[] {
@@ -320,6 +368,11 @@ const ROLE_NAMES: Record<string, string> = {
 /** Side panel beyond the walls: laser panels keep at least 2 mm round the walls' tabs; a printed body can be flush. */
 export const sideMarginOf = (cfg: CaseConfig) => (cfg.build === 'laser' ? Math.max(2, cfg.sideMargin) : Math.max(0, cfg.sideMargin));
 
+/** Living hinges bend reliably down to this many times the sheet thickness. */
+export const HINGE_MIN_RADIUS = 5;
+/** The flat a wrap's end keeps for its joints into the side panels: two fingers, or a full tab, and some. */
+export const wrapEndFlat = (cfg: CaseConfig) => Math.max(25, (cfg.laser.joint === 'finger' ? 2 * cfg.laser.fingerWidth : cfg.laser.tabLength) + 10);
+
 function profileOf(cfg: CaseConfig): CaseProfile {
   const laser = cfg.build === 'laser';
   const hinges = laser && cfg.laser.corners === 'hinge';
@@ -327,6 +380,10 @@ function profileOf(cfg: CaseConfig): CaseProfile {
     margin: laser && cfg.laser.joint === 'finger' ? 0 : sideMarginOf(cfg),
     cornerFingers: laser && cfg.laser.corners === 'finger',
     bendRadius: hinges || (!laser && cfg.print.corners === 'rounded') ? cfg.bendRadius : 0,
+    // Living hinges: each end of the wrap keeps a flat long enough for proper tabs into the side
+    // panels (its bend tightens to leave it, down to the radius the hinge check accepts).
+    endFlat: hinges ? wrapEndFlat(cfg) : 0,
+    minBend: hinges ? HINGE_MIN_RADIUS * cfg.laser.thickness : 0,
   });
 }
 
@@ -465,18 +522,22 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         fix: { label: `Switch to ${ply.label.toLowerCase()}`, patch: { laser: { material: ply.id, thickness: ply.thickness, kerf: ply.kerf } } },
       });
     }
+    // An end of the wrap too short to bend to and still hold is left out: say where the gap is.
+    const left = new Set(profile.case.edges.filter((e) => e.kind === 'seam' && e.role).map((e) => e.role));
+    if (left.has('front')) notes.push('The front below the first row is too short to bend the wrap up to and still hold, so the wrap stops at the floor, leaving a gap under the first row\'s rail. More space below closes it; finger corners keep a separate front strip.');
+    if (left.has('cap')) notes.push('The top behind the last row is too short to bend the wrap over and still hold, so the wrap stops square at the back wall, leaving a narrow gap behind the top rail.');
     // Short walls pull the radius below the setting, so check the bends as built.
     const tightest = tightestBend(profile, cfg);
-    if (tightest < 5 * t) {
+    if (tightest < HINGE_MIN_RADIUS * t - 0.01) {
       const shrunk = tightest < cfg.bendRadius - 0.5 ? ` (short walls bring one corner down to ${tightest.toFixed(1)} mm)` : '';
-      const need = Math.ceil(5 * t);
+      const need = Math.ceil(HINGE_MIN_RADIUS * t);
       const tries = [need, need + 5, need + 10].filter((r) => r > cfg.bendRadius)
         .map((r) => ({ label: `Use a ${r} mm bend radius`, patch: { bendRadius: r } }));
       warnings.push({
         key: 'hinge:tight',
         text: `A ${tightest.toFixed(0)} mm bend is tight for ${t} mm material${shrunk}; ${need} mm or more bends more reliably.`,
         // When short walls set the radius, a bigger setting can't help: square the corners instead.
-        fix: workingFix(cfg, profile, tries, (p, c) => tightestBend(p, c) >= 5 * t)
+        fix: workingFix(cfg, profile, tries, (p, c) => tightestBend(p, c) >= HINGE_MIN_RADIUS * t - 0.01)
           ?? { label: 'Use finger corners', patch: { laser: { corners: 'finger' } } },
       });
     }
@@ -681,7 +742,7 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
       const flat = parts.length === 1 ? parts[0] : union(s, parts);
       const pieces = laser
         ? splitToFit(s, flat, t, cfg.laser.sheetW, cfg.laser.sheetH, lines.length
-          ? { axes: [1, 0], keepOut, shift: 45, span: true, seams: cfg.seams, report: seamReport }
+          ? { axes: [1, 0], keepOut, shift: 45, span: true, seams: cfg.seams, report: seamReport, axisFirst: true }
           : { axes: [0, 1], span: true, seams: cfg.seams, report: seamReport })
         : [flat];
       if (lines.length && pieces.some((cs) => cs.bounds().max[0] - cs.bounds().min[0] < flat.bounds().max[0] - flat.bounds().min[0] - 1)) {
@@ -824,13 +885,90 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
       }
     }
     const engCut = (which: 'left' | 'right') => (sideEngrave[which]?.cut ? [sideEngrave[which]!.cut!] : []);
-    const panels: ShellParts['panels'] = extra.left.length || extra.right.length || engCut('left').length || engCut('right').length
+    // Laser windows differing between the two side panels make them two parts.
+    const laserSpecs = laser && group === 'case' ? windowSpecs(cfg) : {};
+    const sidesDiffer = JSON.stringify(laserSpecs.left ?? null) !== JSON.stringify(laserSpecs.right ?? null);
+    const panels: ShellParts['panels'] = extra.left.length || extra.right.length || engCut('left').length || engCut('right').length || sidesDiffer
       ? (['left', 'right'] as const).map((which) => {
         const cs = make([...extra[which], ...engCut(which)]);
         return { which, cs, pieces: pieces(cs) };
       })
       : [{ which: 'both', cs: sideFinal, pieces: pieces(sideFinal) }];
+    if (Object.keys(laserSpecs).length) {
+      laserWindows(laserSpecs, shell, strips, wallFlats, panels, { sides: sideEngrave, walls: wallEngrave });
+    }
     return { side: make([...extra.left, ...extra.right]), panels, wallFlats, strips, handle, engrave: { sides: sideEngrave, walls: wallEngrave } };
+  };
+
+  /**
+   * Windows cut through laser panels, on the pieces as split for the sheet: a window stays only
+   * where it sits wholly inside a piece with a solid border to spare, so none crosses a seam or a
+   * dovetail or comes near a tab, slot, T-bolt slot, support slot, rail hole, hand-hold or
+   * connector. One lattice per panel, so the pattern lines up across its pieces. Walls also keep
+   * clear of their ends (the corners) and the living hinges, and every panel of its engraving.
+   */
+  const laserWindows = (
+    specs: Partial<Record<WindowPanel, WindowSpec>>, shell: Shell, strips: StripFlat[], wallFlats: ShellParts['wallFlats'],
+    panels: ShellParts['panels'], engr: ShellParts['engrave'],
+  ) => {
+    const B = WINDOW_BORDER;
+    const opened: Partial<Record<WindowPanel, number[]>> = {};
+    const add = (panel: WindowPanel, v: number) => (opened[panel] ??= []).push(v);
+    // Engraving fills on either face, a little grown: windows keep off them.
+    const artOf = (c: CompiledPanel | undefined) =>
+      c ? ([c.faces.outside.fill, c.faces.inside.fill].filter(Boolean) as CrossSection[]).map((f) => s.keep(f.offset(3, 'Round'))) : [];
+    for (const st of strips) {
+      for (const seg of st.segments) {
+        if (seg.item.kind !== 'wall') continue;
+        const w = seg.item.wall;
+        const panel = w.role as WindowPanel;
+        const spec = specs[panel];
+        if (!spec || (panel === 'back' && cfg.vents)) continue;
+        // This wall in its panel, clear of the side panels' joints and the corners at its ends.
+        let area = rect(s, B, seg.y0 + w.thickness + B, W - B, seg.y1 - w.thickness - B);
+        const art = artOf(engr.walls.get(w)).map((a) => s.keep(a.translate([0, seg.y0])));
+        if (art.length) area = s.keep(area.subtract(union(s, art)));
+        const box: [number, number, number, number] = [0, W, seg.y0, seg.y1];
+        let total = 0;
+        const all: V2[][] = [];
+        for (const piece of st.pieces) {
+          const region = contours(s.keep(s.keep(piece.cs.offset(-B, 'Miter')).intersect(area)));
+          const win = windowsInRegion(region, spec, box, true);
+          if (!win.length) continue;
+          piece.cs = s.keep(piece.cs.subtract(polygon(s, win)));
+          total += windowArea(win);
+          all.push(...win);
+        }
+        if (!all.length) continue;
+        add(panel, total / (W * w.length));
+        // The wall on its own (wrap panels draw from it in the preview).
+        const wf = wallFlats.find((x) => x.wall === w);
+        if (wf) wf.flat = s.keep(wf.flat.subtract(polygon(s, all.map((c) => c.map(([x, y]): V2 => [x, y - seg.y0])))));
+      }
+    }
+    const ob = bounds(shell.outline);
+    const box: [number, number, number, number] = [ob.minX, ob.maxX, ob.minY, ob.maxY];
+    const inside = s.keep(polygon(s, shell.envelope).offset(-B, 'Miter'));
+    const rails = railSections.map((sec) => s.keep(polygon(s, sec).offset(6, 'Miter')));
+    const sideArea = polygon(s, shell.outline).area();
+    for (const panel of panels) {
+      const which = panel.which === 'both' ? 'left' : panel.which;
+      const spec = specs[which];
+      if (!spec) continue;
+      let keep = inside;
+      const avoid = [...rails, ...artOf(engr.sides[which]), ...(panel.which === 'both' ? artOf(engr.sides.right) : [])];
+      if (avoid.length) keep = s.keep(keep.subtract(union(s, avoid)));
+      let total = 0;
+      panel.pieces = panel.pieces.map((piece) => {
+        const win = windowsInRegion(contours(s.keep(s.keep(piece.offset(-B, 'Miter')).intersect(keep))), spec, box);
+        if (!win.length) return piece;
+        total += windowArea(win);
+        return s.keep(piece.subtract(polygon(s, win)));
+      });
+      if (!total) continue;
+      for (const id of panel.which === 'both' ? ['left', 'right'] as const : [which]) add(id, total / sideArea);
+    }
+    checkWindows(specs, opened, cfg, warnings, notes, 'laser');
   };
 
   const caseParts = shellParts(profile.case, 'case', null);
@@ -864,6 +1002,13 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
       ...(p.paint ? { paint: p.paint } : {}), ...(p.sheet ? { sheet: p.sheet } : {}), ...(p.finish ? { finish: p.finish } : {}),
     });
   };
+
+  /**
+   * A wrap panel stays put, in one piece, in the exploded view while everything else comes off it:
+   * it curves round the rails and modules, so no single direction takes it clear of them, and
+   * moving each wall its own way made its short ends look like separate parts.
+   */
+  const wrapDir = (_st: StripFlat): [number, number, number] => [0, 0, 0];
 
   // Burnt wood, or the frosted mark a laser leaves on acrylic.
   const burnt = cfg.laser.material.startsWith('acrylic') ? '#eef1f3' : cfg.laser.material.startsWith('mdf') ? '#24170e' : '#3a2213';
@@ -979,18 +1124,19 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
           });
           return;
         }
-        // A wrap panel: straight runs as walls, hinges as curved bands.
+        // A wrap panel: straight runs as walls, hinges as curved bands, all moving as one piece.
+        const whole = wrapDir(st);
         st.segments.forEach((seg, k) => {
           if (seg.item.kind === 'wall') {
             const wall = seg.item.wall;
             const wf = sp.wallFlats.find((x) => x.wall === wall)!;
-            const dir: ExplodeMove[] = [...lidMoves, { dir: [wall.n[0], wall.n[1], 0], stage: 3 }];
+            const dir: ExplodeMove[] = [...lidMoves, { dir: whole ?? [wall.n[0], wall.n[1], 0], stage: 3 }];
             addPreview({ id: `${group}-strip-${i}-${k}`, name: `${prefix}${st.name}`, m: s.keep(wf.flat.extrude(t)), matrix: lift.clone().multiply(wallMatrix(wall)), color: COLORS.laserWall, group, explode: dir, paint: `${group}:${st.name}`, sheet: t });
           } else {
             const b = seg.item.bend;
             const mid = b.points[Math.floor(b.points.length / 2)];
             const d = normalize(sub(mid, b.center));
-            addPreview({ id: `${group}-bend-${i}-${k}`, name: `${prefix}${st.name} · living hinge`, m: s.keep(polygon(s, bendSection(b, t)).extrude(W)), matrix: lift, color: COLORS.laserHinge, group, explode: [...lidMoves, { dir: [d[0], d[1], 0], stage: 3 }], paint: `${group}:${st.name}` });
+            addPreview({ id: `${group}-bend-${i}-${k}`, name: `${prefix}${st.name} · living hinge`, m: s.keep(polygon(s, bendSection(b, t)).extrude(W)), matrix: lift, color: COLORS.laserHinge, group, explode: [...lidMoves, { dir: whole ?? [d[0], d[1], 0], stage: 3 }], paint: `${group}:${st.name}` });
           }
         });
       });
@@ -999,7 +1145,11 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
         const c = sp.engrave.sides[which];
         if (c) addDecals(c, lift.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, which === 'left' ? -ts : W)), [...lidMoves, { dir: [0, 0, which === 'left' ? -1 : 1], stage: 2 }], ts, which === 'right');
       }
-      for (const [wall, c] of sp.engrave.walls) addDecals(c, lift.clone().multiply(wallMatrix(wall)), [...lidMoves, { dir: [wall.n[0], wall.n[1], 0], stage: 3 }], t, true);
+      for (const [wall, c] of sp.engrave.walls) {
+        const st = sp.strips.find((x) => x.segments.length > 1 && x.segments.some((g) => g.item.kind === 'wall' && g.item.wall === wall));
+        const whole = st ? wrapDir(st) : null;
+        addDecals(c, lift.clone().multiply(wallMatrix(wall)), [...lidMoves, { dir: whole ?? [wall.n[0], wall.n[1], 0], stage: 3 }], t, true);
+      }
       if (hinges && sp.strips.some((st) => st.lines.length)) {
         notes.push('Living hinges: bend the wrap panel slowly round the side panel. Birch ply bends best; acrylic and MDF will crack.');
       }
@@ -1094,37 +1244,11 @@ function build(cfg: CaseConfig, s: Scope, check = false): Design {
             record(which, got.open);
           }
         }
-        // A panel opened up too far flexes: offer wider bars.
-        for (const pnl of WINDOW_PANELS) {
-          const opens = opened[pnl.id];
-          if (!opens) {
-            if (specs[pnl.id]) notes.push(`No room for windows in the ${pnl.label.toLowerCase()} at that size: try smaller windows.`);
-            continue;
-          }
-          windowed.push(pnl.label.toLowerCase());
-          const open = Math.max(...opens);
-          const spec = specs[pnl.id]!;
-          const minBar = minBarFor(spec);
-          if (spec.bar < minBar) {
-            warnings.push({
-              key: `windows:bars:${pnl.id}`,
-              text: `The bars between the ${pnl.label.toLowerCase()}'s ${spec.size} mm windows are only ${spec.bar} mm: long, thin bars flex. Windows that size want bars of at least ${minBar} mm.`,
-              fix: { label: `Use ${minBar} mm bars`, patch: { print: { ...cfg.print, windows: { ...specs, [pnl.id]: { ...spec, bar: minBar } } } } },
-            });
-          } else if (open > maxOpen(spec.shape)) {
-            warnings.push({
-              key: `windows:open:${pnl.id}`,
-              text: `The ${pnl.label.toLowerCase()} is ${Math.round(open * 100)}% open: windows that big with ${spec.bar} mm bars leave it floppy. Keep ${spec.shape === 'slot' ? 'slotted panels' : 'panels'} under ${Math.round(maxOpen(spec.shape) * 100)}% open${spec.shape === 'slot' ? ' (slots have no diagonal bars to brace them)' : ''}.`,
-              fix: { label: `Use ${spec.bar + 3} mm bars`, patch: { print: { ...cfg.print, windows: { ...specs, [pnl.id]: { ...spec, bar: spec.bar + 3 } } } } },
-            });
-          }
-        }
+        windowed.push(...checkWindows(specs, opened, cfg, warnings, notes, 'print'));
         return cutters.length ? unionSolids(s, cutters) : null;
       } : undefined;
       const pieces = splitForPrinter(s, body, shell, keep, cfg, notes, `${prefix.toLowerCase()} body`, tally, avoid, avoidZ, Object.assign(seamReport, { axes: cutAxes }), windows);
-      if (windowed.length) {
-        notes.push(`Windows in the ${windowed.join(', ').replace(/, ([^,]*)$/, ' and $1')}: each panel keeps a solid border and bars between windows, clear of the seams, rails and fixings. Upright panels' windows slope at 45° or steeper, so nothing needs support.`);
-      }
+
       const bb = body.boundingBox();
       // The right-hand end prints upside down so its side panel sits on the bed.
       const isRightEnd = (p: Manifold) => {
