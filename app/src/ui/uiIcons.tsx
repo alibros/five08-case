@@ -20,14 +20,3 @@ export function UiIcon({ name }: { name: keyof typeof PATHS }) {
   );
 }
 
-/** The app mark: a stepped case seen from the side, on a tile with two panel-screw holes. */
-export function Logo() {
-  return (
-    <svg className="logo" viewBox="0 0 24 24" width="24" height="24" aria-hidden>
-      <rect className="logo-tile" width="24" height="24" rx="4" />
-      <path className="logo-case" d="M5 18.5h14V7.5l-3.6 1.3v3.4l-4.4 1.3v-2.6L5 13z" />
-      <circle className="logo-hole" cx="5" cy="4" r="1.1" />
-      <circle className="logo-hole" cx="19" cy="4" r="1.1" />
-    </svg>
-  );
-}

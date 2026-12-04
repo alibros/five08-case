@@ -5,7 +5,7 @@ import { applyPatch, DEFAULT_CONFIG, mergeConfig, type CaseConfig, type Fix } fr
 import { paintPanel } from './model/colours';
 import { Controls } from './ui/Controls';
 import { GuideView } from './ui/GuideView';
-import { Logo, UiIcon } from './ui/uiIcons';
+import { UiIcon } from './ui/uiIcons';
 import { Collapse, Pop } from './ui/motion';
 import { SPRING, useDismiss } from './ui/spring';
 import { PrintPartsView, RailPartsNote, SheetsView } from './ui/OutputView';
@@ -18,7 +18,9 @@ import './App.css';
 
 const Viewer3D = lazy(() => import('./ui/Viewer3D'));
 
-const STORAGE_KEY = 'eurorack-case-config-v1';
+const STORAGE_KEY = 'five08-case:config';
+/** Where the design was kept before the app joined Five08; read once, then left alone. */
+const OLD_STORAGE_KEY = 'eurorack-case-config-v1';
 
 const toBase64Url = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromBase64Url = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
@@ -35,7 +37,7 @@ function loadConfig(): CaseConfig {
     }
   }
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(OLD_STORAGE_KEY);
     if (raw) return mergeConfig(JSON.parse(raw));
   } catch {
     // Storage blocked or bad JSON: start from defaults.
@@ -149,10 +151,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <div className="brand">
-          <Logo />
-          <span className="brand-name"><b>Eurorack</b> Case Designer</span>
-        </div>
+        <a className="brand" href="/" aria-label="Five08 home: all tools">
+          <img src={`${import.meta.env.BASE_URL}five08-logo.svg`} width={120} height={40} alt="FIVE08" />
+          <span className="brand-name"><span>Eurorack</span><b>Case</b><span>Designer</span></span>
+        </a>
         {design && (
           <div className="stats">
             <span className={`led ${busy ? 'busy' : ''}`} role="status" aria-label={busy ? 'Updating' : 'Up to date'} title={busy ? 'Updating…' : 'Up to date'} />

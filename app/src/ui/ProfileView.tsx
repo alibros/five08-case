@@ -70,7 +70,7 @@ export function ProfileView({ design, cfg }: { design: Design; cfg: CaseConfig }
         <Dim a={[b.minX, b.minY]} b={[b.maxX, b.minY]} offset={-22} label={`${b.w.toFixed(1)} mm`} />
         <Dim a={[b.maxX, b.minY]} b={[b.maxX, b.maxY]} offset={22} label={`${b.h.toFixed(1)} mm`} vertical />
       </svg>
-      <div className="legend">
+      <div className="pf-legend">
         <span><i className="sw side" />Side panel</span>
         <span><i className="sw wall" />Walls</span>
         <span><i className="sw rail" />Rails</span>

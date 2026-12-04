@@ -423,7 +423,7 @@ function RackImport({ cfg, set }: Props) {
     setState({ busy: true });
     const url = `https://modulargrid.net/e/racks/view/${id}`;
     try {
-      const res = await fetch(`/modulargrid/e/racks/view/${id}`);
+      const res = await fetch(`${import.meta.env.BASE_URL}modulargrid/e/racks/view/${id}`);
       const html = await res.text();
       // Without the local server's proxy this comes back as the app's own page.
       if (!res.ok || !/modulargrid/i.test(html)) throw new Error('offline');

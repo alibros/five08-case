@@ -1,11 +1,11 @@
-# Eurorack Case Designer
+# Five08 Case
 
-A browser app for designing Eurorack cases. It generates laser-cut sheets (SVG and DXF) or 3D-print parts (STL).
+A browser app for designing Eurorack cases. It generates laser-cut sheets (SVG and DXF) or 3D-print parts (STL). It is one of the [Five08](https://github.com/alibros/five08) Eurorack tools, shares the family's look (`app/src/five08/tokens.css`, copied from the Five08 panel designer), and is served at `/case/` on the Five08 site.
 
 ```bash
 cd app
 npm install
-npm run dev     # http://localhost:5173
+npm run dev     # http://localhost:5173/case/
 npm test        # geometry, joints, packing, config, STL and 40 seeded random cases (Vitest)
 npm run smoke   # builds every preset in Node and prints sizes and warnings
 npx tsx scripts/sheets.ts stepped9u /tmp/out   # writes a preset's laser sheets as SVG
@@ -20,7 +20,7 @@ Warnings appear under the view with a fix button that makes the change for you: 
   - Any number of 3U and Intellijel 1U rows, ordered front to back. Each row has its own angle (0° flat to 110°: past upright its top leans towards you, for a row above eye level) and an optional covered gap before it.
   - Case shapes (flat, angled, stepped, curved, tiered, upright, overhang) drawn from your own rows: picking one sets only the row angles, so the width, the rows and an imported rack stay as they are.
   - Warns when rows collide.
-  - Import a rack from ModularGrid: paste the rack's link, or drop the rack page saved from your browser. The width, the rows (1U and 3U, front to back) and each row's depth (its deepest module plus 5 mm for the power cable) come from the rack. Your modules are drawn at their places in the 3D view with their real depths, a module deeper than its row is a warning with a fix, and the notes add up their current draw. ModularGrid has no public API: the import reads the data embedded in the rack page, which can change without notice, and the rack must be public. Pasting a link works when the app runs from `npm run dev` or `npm run preview`, whose server fetches the page (ModularGrid doesn't allow cross-site requests); a static copy of the app takes the saved page instead.
+  - Import a rack from ModularGrid: paste the rack's link, or drop the rack page saved from your browser. The width, the rows (1U and 3U, front to back) and each row's depth (its deepest module plus 5 mm for the power cable) come from the rack. Your modules are drawn at their places in the 3D view with their real depths, a module deeper than its row is a warning with a fix, and the notes add up their current draw. ModularGrid has no public API: the import reads the data embedded in the rack page, which can change without notice, and the rack must be public. Pasting a link works from `npm run dev`, `npm run preview` or a Vercel deployment, whose server fetches the page (ModularGrid doesn't allow cross-site requests); a static copy of the app elsewhere takes the saved page instead.
 - **Depth and power:**
   - Usable module depth and space below the modules.
   - Power: space for a power supply (on the floor at the back or front, or standing against the back wall) and, separately, bus boards (one behind or under each row, or one shared board on the floor or back wall), each at the left, centre or right. Bus boards behind the rows make the case deeper by their stack height. Every space is checked against the modules, rails, walls and each other, with the extra space below it would take.
@@ -71,6 +71,10 @@ Warnings appear under the view with a fix button that makes the change for you: 
   - Printed rails are only as deep as their span needs (20 mm from 84 HP up, down to 14 mm for short cases) while staying at least as stiff as a 20 mm rail at 84 HP.
   - Side panels can be flush with the walls (no side margin).
   - Each STL is saved in its print orientation, and the Print parts tab lays every part out on build plates the size of your bed: how many plates the build takes, what goes on each and how tall it is, and one STL per plate with the parts in place. Rail segments too long to lie straight go corner to corner, several side by side.
+
+## Deploying
+
+The app builds into `app/dist/case/` (`npm run build`) with `/case/` as its base path, so the same build works on its own and behind the Five08 site. On Vercel, make a project with `app` as its root directory: `app/vercel.json` sets the security headers, sends `/` to `/case/`, and forwards `/case/modulargrid/*` to ModularGrid so pasting a rack link works once deployed. The Five08 site forwards `/case/*` to that project.
 
 ## Where things live
 

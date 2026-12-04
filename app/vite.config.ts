@@ -1,16 +1,26 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-// https://vite.dev/config/
-// ModularGrid doesn't allow cross-site requests, so when the app runs locally (dev or preview) the
-// rack import asks this server to fetch the rack page instead. A static copy of the app has no
-// proxy; the import then takes a saved rack page.
+// The app is served at /case/ on the Five08 site, and builds into dist/case so the same output
+// works when this project is deployed on its own (see vercel.json).
+const BASE = '/case/'
+
+// ModularGrid doesn't allow cross-site requests, so the rack import asks our own server for the
+// rack page instead: Vite's proxy here, a rewrite in vercel.json once deployed. A static copy of
+// the app with neither takes a saved rack page.
 const modulargrid = {
-  '/modulargrid': { target: 'https://modulargrid.net', changeOrigin: true, rewrite: (path: string) => path.replace(/^\/modulargrid/, '') },
+  [`${BASE}modulargrid`]: {
+    target: 'https://modulargrid.net',
+    changeOrigin: true,
+    rewrite: (path: string) => path.slice(`${BASE}modulargrid`.length),
+  },
 }
 
+// https://vite.dev/config/
 export default defineConfig({
+  base: BASE,
   plugins: [react()],
+  build: { outDir: `dist${BASE}`, emptyOutDir: true },
   server: { proxy: modulargrid },
   preview: { proxy: modulargrid },
 })

@@ -5,15 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "smoke": "tsx scripts/smoke.ts",
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource/barlow": "^5.3.0",
-    "@fontsource/barlow-semi-condensed": "^5.3.0",
+    "@fontsource-variable/archivo": "^5.3.0",
     "@fontsource/bebas-neue": "^5.3.0",
     "@fontsource/dancing-script": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",

@@ -17,7 +17,7 @@ import { roomReach } from './studioLayout';
 
 type Layer = 'module' | 'ghost' | 'rail' | 'psu' | 'lid' | 'engrave';
 const LAYER_LABELS: Record<Layer, string> = { module: 'Modules', ghost: 'Module space', rail: 'Rails', psu: 'Power', lid: 'Lid', engrave: 'Engraving' };
-const THEME_VARS = ['--grid-cell', '--grid-section', '--accent', '--shadow-ink'] as const;
+const THEME_VARS = ['--grid-cell', '--grid-section', '--accent', '--contact-shadow'] as const;
 type View = 'iso' | 'front' | 'side' | 'top';
 const VIEW_LABELS: Record<View, string> = { iso: '3/4', front: 'Front', side: 'Side', top: 'Top' };
 /** Camera angles for each preset: azimuth round the vertical, polar from straight down. */
@@ -31,7 +31,7 @@ const VIEW_ANGLES: Record<View, [number, number]> = {
 const noRaycast = () => null;
 /** The case on a desk in a real room: photographed lighting, soft shadows, ambient occlusion. */
 const RoomScene = lazy(() => import('./RoomScene'));
-const ROOM_KEY = 'eurorack-viewer-room';
+const ROOM_KEY = 'five08-case:room';
 
 /**
  * Camera distance that fits every corner of `box` on screen when looking at
@@ -378,7 +378,7 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
           )))}
         </group>
       </group>
-      {!room && <ContactShadows position={[0, -0.3, 0]} scale={size * 3} resolution={1024} far={size * 0.5} blur={2.6} opacity={0.55} color={theme['--shadow-ink']} />}
+      {!room && <ContactShadows position={[0, -0.3, 0]} scale={size * 3} resolution={1024} far={size * 0.5} blur={2.6} opacity={0.55} color={theme['--contact-shadow']} />}
       {/* An infinite grid scales its plane by 1 + fadeDistance, so 2 × 2 just reaches the fade-out. A bigger
           plane means huge triangles whose depth goes imprecise, and the grid shows through the case floor. */}
       {!room && <Grid position={[0, -1, 0]} args={[2, 2]} cellSize={10} sectionSize={100} cellThickness={0.6} sectionThickness={1}
@@ -391,7 +391,7 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
   );
 }
 
-const HINT_KEY = 'eurorack-viewer-hint-seen';
+const HINT_KEY = 'five08-case:orbit-hint';
 
 export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }: {
   design: Design;

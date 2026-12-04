@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type ThemeChoice = 'auto' | 'light' | 'dark';
-const KEY = 'eurorack-theme';
+/** Shared by every Five08 tool on the site, so a theme picked in one carries to the others. */
+const KEY = 'five08:site-theme';
 const EVENT = 'eurorack-themechange';
 
 function apply(choice: ThemeChoice) {
@@ -28,7 +29,8 @@ export function useTheme() {
     setChoice((c) => {
       const next: ThemeChoice = c === 'auto' ? 'light' : c === 'light' ? 'dark' : 'auto';
       try {
-        localStorage.setItem(KEY, next);
+        if (next === 'auto') localStorage.removeItem(KEY);
+        else localStorage.setItem(KEY, next);
       } catch {
         // Not critical.
       }
