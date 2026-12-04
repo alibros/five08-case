@@ -39,13 +39,13 @@ const ROOM_KEY = 'five08-case:room';
  * angle to the nearest 90°). Leaves a margin, and a little more at the bottom
  * for the toolbar.
  */
-function fitDistance(box: THREE.Box3, centre: THREE.Vector3, az: number, polar: number, fov: number, aspect: number) {
+function fitDistance(box: THREE.Box3, centre: THREE.Vector3, az: number, polar: number, fov: number, aspect: number, margin = 0.88) {
   const back = new THREE.Vector3().setFromSphericalCoords(1, polar, az);
   // Straight down has no "up" of its own: use the far side of the case instead.
   const worldUp = Math.abs(back.y) > 0.999 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
   const right = new THREE.Vector3().crossVectors(worldUp, back).normalize();
   const up = new THREE.Vector3().crossVectors(back, right);
-  const tanV = Math.tan(THREE.MathUtils.degToRad(fov / 2)) * 0.88;
+  const tanV = Math.tan(THREE.MathUtils.degToRad(fov / 2)) * margin;
   const tanH = tanV * aspect * 1.04;
   let d = 0;
   const p = new THREE.Vector3();
@@ -316,12 +316,16 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
     const [az, polar] = view ? VIEW_ANGLES[view] : [c.azimuthAngle, c.polarAngle];
     const cam = c.camera as THREE.PerspectiveCamera;
     const centre = box.getCenter(new THREE.Vector3());
-    const distance = fitDistance(box, centre, az, polar, cam.fov, cam.aspect);
+    // Embedded, aim a little below the middle so the case clears the toolbar along the bottom.
+    if (embed) centre.y -= (box.max.y - box.min.y) * 0.1;
+    // Embedded as a figure, the case fills its plate: the box's corners sit well
+    // outside the case's own outline, so a closer fit still keeps it all in view.
+    const distance = fitDistance(box, centre, az, polar, cam.fov, cam.aspect, embed ? 1 : 0.88);
     const dir = new THREE.Vector3().setFromSphericalCoords(1, polar, az);
     const eye = centre.clone().addScaledVector(dir, distance);
     c.setLookAt(eye.x, eye.y, eye.z, centre.x, centre.y, centre.z, smooth && !reducedMotion());
     invalidate();
-  }, [invalidate]);
+  }, [invalidate, embed]);
 
   useEffect(() => {
     apiRef.current = { fit };

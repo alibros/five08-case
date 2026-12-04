@@ -57,7 +57,7 @@ Public pages are set as a drawing sheet:
 - sections separated by hairline rules;
 - a title block at the foot (name, title, drawn by, licence, rev, date, scale 1:1, units mm, sheet).
 
-On the front page, each tool is a detail called out by a circled letter (A, B, …). Its block holds:
+On the front page, each tool is a detail called out by a circled letter (A, B, …). The page opens on detail A's figure: the hero sets the FIVE08 name, a small dimensioned rail and the standfirst beside the first tool's live figure, which takes the larger share and sits in the first screen at laptop height. Detail A's block below it then carries only words. Every other block holds:
 
 - a figure plate with a mono caption;
 - a condensed heading;

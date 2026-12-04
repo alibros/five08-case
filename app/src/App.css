@@ -682,3 +682,12 @@ body.embed #root { position: fixed; inset: 0; }
 body.embed .viewer:not(.ready) { background: transparent; }
 /* The embedded view is narrow but not a phone: keep its two pills on one line. */
 @media (min-width: 480px) { body.embed .explode-pill { flex: 0 1 240px; } }
+/* A phone-width figure: one row, the explode control down to its icon and slider. */
+@media (max-width: 479px) {
+  body.embed .viewer-bar { flex-wrap: nowrap; left: 8px; right: 8px; bottom: 8px; }
+  body.embed .explode-pill { flex: 1 1 auto; }
+  body.embed .explode-pill .pill-btn span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  body.embed .views-pill .pill-btn { padding: 5px 7px; font-size: 12.5px; }
+}
