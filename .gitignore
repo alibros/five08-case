@@ -8,3 +8,8 @@ dist-ssr
 !.vscode/extensions.json
 .idea
 .claude/settings.local.json
+
+# Local tooling and scratch experiments
+.impeccable/
+app/scripts/exp/
+.claude/

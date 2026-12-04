@@ -96,3 +96,7 @@ Warnings appear under the view with a fix button that makes the change for you: 
 - Measure your sheet thickness and test the kerf on scrap. 3 mm ply is often 2.9–3.4 mm.
 - No cross-section is published for Doepfer/Vector rails. Measure where the end-screw channel sits and set *End screw depth*.
 - Vector rails can be M2.5 rather than M3.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The room's furniture, plant models and the parquet and wool textures are from [Poly Haven](https://polyhaven.com) (CC0). The bundled fonts are under the SIL Open Font Licence (Inter, Roboto Slab, Playfair Display, JetBrains Mono, Bebas Neue, Stardos Stencil, Orbitron, Dancing Script, Barlow, IBM Plex Mono); the Hershey and EMS engraving fonts come from the `hersheytext` package under its own licence.
