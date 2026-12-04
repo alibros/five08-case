@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "helvetica",
+        "createdAt": "2026-12-04T12:13:03.836Z",
+        "reason": "Claude: .sheet-label previews the part-name text the exported laser SVG writes in Helvetica (export/laser.ts:289); the preview must match the file"
+      }
+    ]
+  }
+}

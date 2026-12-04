@@ -10,6 +10,6 @@ dist-ssr
 .claude/settings.local.json
 
 # Local tooling and scratch experiments
-.impeccable/
+.impeccable/hook.cache.json
 app/scripts/exp/
 .claude/
