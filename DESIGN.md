@@ -65,6 +65,8 @@ On the front page, each tool is a detail called out by a circled letter (A, B, â
 - a two-column spec list (mono legend, then value);
 - one primary action plus quiet links.
 
+The figure on the plate is live. Each tool serves a bare 3D view of its example at `/<tool>/embed/` (transparent, no chrome beyond its own view controls, following the shared theme). The front page loads it into the plate when the plate nears the viewport, keeps the still image underneath, and swaps to the live view only when the embed posts `{ type: 'five08:embed-ready' }` to its parent on the same origin. Dragging turns the figure; the mouse wheel always scrolls the page. Each tool's CSP allows `frame-ancestors 'self'` for this, and nothing else may frame it.
+
 ## Motion
 
 There are two durations (`--fast` 140 ms, `--slow` 400 ms) and one ease (`--ease`). Presses are linear and move 1 px down. Each page gets one authored moment; on the front page it is the 1 HP pitch being dimensioned. Reduced motion zeroes the durations, and every state still lands.

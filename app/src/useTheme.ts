@@ -59,3 +59,18 @@ export function useCssVars<T extends string>(names: readonly T[]): Record<T, str
   }, [read]);
   return vars;
 }
+
+/**
+ * For a view embedded in another Five08 page on this site: take the shared theme now, and
+ * follow it when the host page changes it (a storage event reaches every page on the origin).
+ */
+export function useSharedTheme() {
+  useEffect(() => {
+    apply(stored());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === KEY || e.key === null) apply(stored());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+}

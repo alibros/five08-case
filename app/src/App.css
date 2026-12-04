@@ -673,3 +673,12 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .window-panel { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; border-top: 1px solid var(--line); }
 .window-panel:first-child { border-top: none; }
+
+/* ---------- embedded view (/case/embed/) ---------- */
+/* Transparent until the viewer draws, so the host page's still shows through while it loads. */
+body.embed { background: transparent; overflow: hidden; }
+body.embed #root { position: fixed; inset: 0; }
+:root:has(body.embed) { background: transparent; }
+body.embed .viewer:not(.ready) { background: transparent; }
+/* The embedded view is narrow but not a phone: keep its two pills on one line. */
+@media (min-width: 480px) { body.embed .explode-pill { flex: 0 1 240px; } }

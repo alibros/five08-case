@@ -20,7 +20,12 @@ const modulargrid = {
 export default defineConfig({
   base: BASE,
   plugins: [react()],
-  build: { outDir: `dist${BASE}`, emptyOutDir: true },
+  build: {
+    outDir: `dist${BASE}`,
+    emptyOutDir: true,
+    // The app, and a view-only 3D page the Five08 front page embeds.
+    rollupOptions: { input: { main: 'index.html', embed: 'embed/index.html' } },
+  },
   server: { proxy: modulargrid },
   preview: { proxy: modulargrid },
 })

@@ -282,7 +282,7 @@ function Studio({ size }: { size: number }) {
   );
 }
 
-function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, apiRef, onUserMove, theme, room }: {
+function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, apiRef, onUserMove, theme, room, embed }: {
   design: Design;
   visible: PreviewItem[];
   looks: Map<string, LookSpec>;
@@ -294,6 +294,8 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
   onUserMove: () => void;
   theme: Record<(typeof THEME_VARS)[number], string>;
   room: boolean;
+  /** Shown inside another page: the wheel scrolls that page instead of zooming. */
+  embed?: boolean;
 }) {
   const { profile, stats } = design;
   const b = bounds(profile.case.outline);
@@ -324,6 +326,12 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
   useEffect(() => {
     apiRef.current = { fit };
   }, [apiRef, fit]);
+
+  // Embedded in another page, the wheel scrolls that page instead of zooming (0 is ACTION.NONE).
+  // Every render, since the controls can be made anew (a remount resets their buttons).
+  useEffect(() => {
+    if (embed && controls.current) controls.current.mouseButtons.wheel = 0;
+  });
   const focus = useCallback((obj: THREE.Object3D) => fit(null, true, obj), [fit]);
 
   // Frame the case on first show, and again when it changes size a lot (keeping the current angle).
@@ -393,7 +401,7 @@ function Scene({ design, visible, looks, onPaint, hovered, explode, onHover, api
 
 const HINT_KEY = 'five08-case:orbit-hint';
 
-export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }: {
+export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting, embed = false }: {
   design: Design;
   /** For the colours, which change without a rebuild. */
   cfg: CaseConfig;
@@ -401,6 +409,8 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
   brush: string | null;
   onPaint: (paint: string) => void;
   onDonePainting: () => void;
+  /** A view-only showcase inside another Five08 page: no room, no hint, no layer menu. */
+  embed?: boolean;
 }) {
   const theme = useCssVars(THEME_VARS);
   // Print pieces in their own colours, to see where the body is split.
@@ -418,6 +428,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
   const [ready, setReady] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [room, setRoom] = useState(() => {
+    if (embed) return false;
     try {
       return localStorage.getItem(ROOM_KEY) === '1';
     } catch {
@@ -433,6 +444,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
     }
   };
   const [hint, setHint] = useState(() => {
+    if (embed) return false;
     try {
       return !localStorage.getItem(HINT_KEY);
     } catch {
@@ -525,6 +537,8 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
           gl.toneMappingExposure = 1.05;
           invalidateRef.current = invalidate;
           setReady(true);
+          // Tell the page this view is embedded in that it can take its still picture away.
+          if (embed && window.parent !== window) setTimeout(() => window.parent.postMessage({ type: 'five08:embed-ready' }, location.origin), 600);
         }}
         onPointerMissed={(e) => {
           if (e.type === 'dblclick') {
@@ -534,7 +548,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
         }}
       >
         <Scene design={design} visible={visible} looks={looks} onPaint={brush ? onPaint : undefined} hovered={hovered} explode={explode}
-          onHover={onHover} apiRef={api} onUserMove={onUserMove} theme={theme} room={room} />
+          onHover={onHover} apiRef={api} onUserMove={onUserMove} theme={theme} room={room} embed={embed} />
       </Canvas>
 
       <div ref={tip} className={`hover-tip ${hovered ? 'on' : ''}`} aria-hidden>{hovered}</div>
@@ -570,8 +584,8 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
               {VIEW_LABELS[v]}
             </button>
           ))}
-          <span className="pill-sep" aria-hidden />
-          <div className="menu" ref={layersRef}>
+          {!embed && <span className="pill-sep" aria-hidden />}
+          {!embed && <div className="menu" ref={layersRef}>
             <button className={`pill-btn ${hidden ? 'dot' : ''}`} onClick={() => setLayersOpen(!layersOpen)} aria-expanded={layersOpen}
               aria-haspopup="true" title="Show or hide parts">
               <UiIcon name="layers" />
@@ -596,7 +610,7 @@ export default function Viewer3D({ design, cfg, brush, onPaint, onDonePainting }
                 <span>Realistic room</span>
               </label>
             </Pop>
-          </div>
+          </div>}
         </div>
       </div>
     </div>
